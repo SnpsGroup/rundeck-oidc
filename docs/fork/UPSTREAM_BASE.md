@@ -17,7 +17,7 @@ The upstream authentication characterization command is:
   --tests 'rundeck.UtilityTagLibSpec'
 ```
 
-On 2026-08-20 it could not run in the local workspace because neither `JAVA_HOME` nor `java`/`javac` was available. No baseline result is claimed until a Java 17 runtime is supplied and the command passes.
+On 2026-08-20 the workspace was provisioned with Java 17 and Node 24.18.0 through NVM. The Node version gates passed, but the UI dependency install failed with npm `E401`. No baseline result is claimed until valid local registry authentication is available and the command passes.
 
 ## Update procedure
 

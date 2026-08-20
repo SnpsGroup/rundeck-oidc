@@ -18,7 +18,7 @@
 
 - [x] Criar o fork `SnpsGroup/rundeck-oidc` e configurar `upstream` somente para fetch.
 - [x] Criar a branch `adaptive/oidc/6.1.x` a partir de `v6.1.0`.
-- [ ] Executar a linha de base de autenticação com Java 17 (bloqueado localmente: Node 24.18.0 e autenticação npm ausentes).
+- [ ] Executar a linha de base de autenticação com Java 17 (bloqueado localmente: npm `E401` ao instalar dependências de UI).
 - [x] Criar o módulo `grails-rundeck-oidc` desabilitado por padrão, com teste de caracterização.
 - [ ] Implementar e verificar a configuração OIDC tipada e fail-fast.
 - [ ] Implementar fluxos OIDC, sessões, logout, observabilidade, testes Keycloak e CI conforme o plano.
@@ -28,4 +28,4 @@
 - Em 2026-08-20, o fork foi criado e renomeado para `SnpsGroup/rundeck-oidc`; não foram copiados segredos.
 - O remoto `upstream` tem push desabilitado; `origin` aponta exclusivamente ao fork.
 - O scaffold OIDC foi compilado com o `rundeckapp`; seu teste de opt-in explícito passou.
-- O baseline completo de `rundeckapp:test` continua bloqueado pelo Node 24.18.0 e pela autenticação npm ausentes no host local.
+- O baseline completo de `rundeckapp:test` passa pelos gates de Java e Node 24.18.0, mas continua bloqueado pelo npm `E401` ao instalar dependências de UI.
