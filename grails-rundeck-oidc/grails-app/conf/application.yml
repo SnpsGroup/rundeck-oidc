@@ -1,0 +1,5 @@
+rundeck:
+  security:
+    oidc:
+      enabled: false
+      primaryAuthenticationMode: local_realm

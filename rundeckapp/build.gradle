@@ -83,6 +83,7 @@ ext.coreGrailsPlugins = [
     ':grails-metricsweb',
     ':grails-persistlocale',
     ':grails-securityheaders',
+    ':grails-rundeck-oidc',
     ':grails-repository',
     ':grails-webhooks',
     ':grails-execution-mode-timer',
