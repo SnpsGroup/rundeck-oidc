@@ -1,0 +1,152 @@
+/*
+ * Copyright 2026 SnpsGroup
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
+package org.rundeck.oidc.config
+
+import groovy.transform.CompileStatic
+
+import java.net.URI
+import java.util.regex.Pattern
+
+/**
+ * Rejects unsafe native OIDC configurations before authentication components are registered.
+ */
+@CompileStatic
+final class OidcConfigurationValidator {
+    private static final Pattern REGISTRATION_ID = Pattern.compile('^[a-z0-9][a-z0-9-]{0,31}$')
+    private static final Pattern CONTROL_CHARACTER = Pattern.compile('.*[\\p{Cntrl}].*')
+    private static final String REQUIRED_SIGNING_ALGORITHM = 'RS256'
+    private final OidcClientSecretFileValidator clientSecretFileValidator
+
+    OidcConfigurationValidator() {
+        this(new OidcClientSecretFileValidator())
+    }
+
+    OidcConfigurationValidator(final OidcClientSecretFileValidator clientSecretFileValidator) {
+        this.clientSecretFileValidator = clientSecretFileValidator
+    }
+
+    /**
+     * Validates an immutable native OIDC configuration snapshot.
+     *
+     * @param configuration the configuration to validate
+     * @throws OidcConfigurationException if enabling OIDC would create an unsafe runtime
+     */
+    void validate(final OidcConfiguration configuration) {
+        if (configuration == null) {
+            throw new OidcConfigurationException('OIDC configuration is required')
+        }
+        if (!configuration.enabled) {
+            return
+        }
+
+        if (configuration.primaryAuthenticationMode != OidcConfiguration.PrimaryAuthenticationMode.NATIVE_OIDC) {
+            throw new OidcConfigurationException('enabled OIDC requires primaryAuthenticationMode=native_oidc')
+        }
+        if (configuration.preauthenticatedEnabled) {
+            throw new OidcConfigurationException('native OIDC cannot be combined with pre-authentication')
+        }
+        if (configuration.jaasEnabled) {
+            throw new OidcConfigurationException('native OIDC cannot be combined with JAAS')
+        }
+        validateUri(configuration.canonicalBaseUrl, 'canonicalBaseUrl', configuration.productionEnvironment)
+        validateRange(configuration.allowedClockSkewSeconds, 'allowedClockSkewSeconds', 0, 300)
+        validateRange(configuration.authorizationRequestTtlSeconds, 'authorizationRequestTtlSeconds', 1, 600)
+        validateRange(configuration.maximumOutstandingAuthorizationRequests, 'maximumOutstandingAuthorizationRequests', 1, 16)
+        validateRange(configuration.maximumAuthenticationAgeSeconds, 'maximumAuthenticationAgeSeconds', 1, 86400)
+        validateRange(configuration.maxGroups, 'maxGroups', 1, 256)
+        validateRange(configuration.maxGroupLength, 'maxGroupLength', 1, 512)
+
+        if (configuration.providers.isEmpty()) {
+            throw new OidcConfigurationException('enabled OIDC requires at least one enabled provider')
+        }
+        if (configuration.requireMappedRole && configuration.allowedRoles.isEmpty()) {
+            throw new OidcConfigurationException('allowedRoles must not be empty when requireMappedRole is enabled')
+        }
+        if (configuration.productionEnvironment && configuration.allowedProviderHosts.isEmpty()) {
+            throw new OidcConfigurationException('network.allowedProviderHosts must not be empty in production')
+        }
+
+        for (OidcProviderConfiguration provider : configuration.providers.values()) {
+            validateProvider(provider, configuration)
+        }
+    }
+
+    private void validateProvider(final OidcProviderConfiguration provider, final OidcConfiguration configuration) {
+        if (!REGISTRATION_ID.matcher(provider.registrationId).matches()) {
+            throw new OidcConfigurationException("provider registration ID '${provider.registrationId}' is invalid")
+        }
+        requireNonBlank(provider.clientId, "providers.${provider.registrationId}.clientId")
+        requireNonBlank(provider.clientSecretFile, "providers.${provider.registrationId}.clientSecretFile")
+        clientSecretFileValidator.validate(provider.clientSecretFile, "providers.${provider.registrationId}.clientSecretFile")
+        requireNonBlank(provider.groupsClaim, "providers.${provider.registrationId}.groupsClaim")
+        requireNonBlank(provider.displayNameClaim, "providers.${provider.registrationId}.displayNameClaim")
+        requireNonBlank(provider.emailClaim, "providers.${provider.registrationId}.emailClaim")
+
+        if (provider.clientAuthenticationMethod != 'client_secret_basic') {
+            throw new OidcConfigurationException("providers.${provider.registrationId}.clientAuthenticationMethod must be client_secret_basic")
+        }
+        if (provider.idTokenJwsAlgorithm != REQUIRED_SIGNING_ALGORITHM || provider.logoutTokenJwsAlgorithm != REQUIRED_SIGNING_ALGORITHM) {
+            throw new OidcConfigurationException("providers.${provider.registrationId} token algorithms must be ${REQUIRED_SIGNING_ALGORITHM}")
+        }
+        if (!provider.scopes.contains('openid')) {
+            throw new OidcConfigurationException("providers.${provider.registrationId}.scopes must include openid")
+        }
+        if (configuration.requireMappedRole && provider.roleMappings.isEmpty()) {
+            throw new OidcConfigurationException("providers.${provider.registrationId}.roleMappings must not be empty when requireMappedRole is enabled")
+        }
+
+        validateUri(provider.issuerUri, "providers.${provider.registrationId}.issuerUri", configuration.productionEnvironment)
+        if (configuration.productionEnvironment && !configuration.allowedProviderHosts.contains(provider.issuerUri.host)) {
+            throw new OidcConfigurationException("providers.${provider.registrationId}.issuerUri host is not allowed")
+        }
+        validateRoleMappings(provider, configuration.allowedRoles)
+    }
+
+    private static void validateRoleMappings(final OidcProviderConfiguration provider, final Set<String> allowedRoles) {
+        for (Map.Entry<String, String> mapping : provider.roleMappings.entrySet()) {
+            requireNonBlank(mapping.key, "providers.${provider.registrationId}.roleMappings group")
+            requireNonBlank(mapping.value, "providers.${provider.registrationId}.roleMappings role")
+            if (CONTROL_CHARACTER.matcher(mapping.key).matches() || CONTROL_CHARACTER.matcher(mapping.value).matches()) {
+                throw new OidcConfigurationException("providers.${provider.registrationId}.roleMappings must not contain control characters")
+            }
+            if (!allowedRoles.contains(mapping.value)) {
+                throw new OidcConfigurationException("providers.${provider.registrationId}.roleMappings role '${mapping.value}' is not allowed")
+            }
+        }
+    }
+
+    private static void validateUri(final URI uri, final String name, final boolean requireHttps) {
+        if (uri == null || uri.scheme == null || uri.host == null) {
+            throw new OidcConfigurationException("${name} must be an absolute URI")
+        }
+        if (requireHttps && uri.scheme != 'https') {
+            throw new OidcConfigurationException("${name} must use HTTPS")
+        }
+    }
+
+    private static void validateRange(final int value, final String name, final int minimum, final int maximum) {
+        if (value < minimum || value > maximum) {
+            throw new OidcConfigurationException("${name} must be between ${minimum} and ${maximum}")
+        }
+    }
+
+    private static void requireNonBlank(final String value, final String name) {
+        if (value == null || value.trim().isEmpty()) {
+            throw new OidcConfigurationException("${name} must not be blank")
+        }
+    }
+}

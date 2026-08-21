@@ -21,7 +21,7 @@
 - [x] Executar a linha de base de autenticação com Java 17.
 - [x] Migrar os registries npm de UI para o ProGet.
 - [x] Criar o módulo `grails-rundeck-oidc` desabilitado por padrão, com teste de caracterização.
-- [ ] Implementar e verificar a configuração OIDC tipada e fail-fast.
+- [x] Implementar e verificar a configuração OIDC tipada e fail-fast.
 - [ ] Implementar fluxos OIDC, sessões, logout, observabilidade, testes Keycloak e CI conforme o plano.
 
 ## Review de execução
@@ -32,3 +32,4 @@
 - O baseline completo de `rundeckapp:test` passou em 16m11s, incluindo os três testes de autenticação caracterizados.
 - Os lockfiles do UI Trellis (2.030 URLs) e do package manager legado (773 URLs) foram migrados para o ProGet, sem alterar versões ou integridades. Ambos instalaram e compilaram pelo feed interno.
 - Os scripts `build:app:win32` e `build:library:win32` do UI Trellis passaram a usar sintaxe de `cmd.exe`; antes, ambos declaravam Windows mas usavam atribuição de variável POSIX.
+- A configuração OIDC é ligada apenas quando o feature gate está ativo e rejeita no startup providers inseguros, modos conflitantes, algoritmos simétricos, endpoints não HTTPS, limites inválidos e arquivos de secret inseguros. Nenhum valor de secret é carregado ou persistido nesta etapa.

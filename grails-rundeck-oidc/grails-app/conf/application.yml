@@ -3,3 +3,16 @@ rundeck:
     oidc:
       enabled: false
       primaryAuthenticationMode: local_realm
+      strictProduction: true
+      canonicalBaseUrl: https://ops.snpsgroup.com
+      requireMappedRole: true
+      allowedClockSkewSeconds: 60
+      authorizationRequestTtlSeconds: 300
+      maximumOutstandingAuthorizationRequests: 4
+      maximumAuthenticationAgeSeconds: 28800
+      maxGroups: 64
+      maxGroupLength: 128
+      allowedRoles: [rundeck-operator, rundeck-admin]
+      network:
+        allowedProviderHosts: [auth.snpsgroup.com]
+      providers: {}

@@ -17,8 +17,14 @@
 package org.rundeck.oidc
 
 import grails.plugins.Plugin
+import grails.util.Environment
 import groovy.transform.CompileDynamic
 import groovy.transform.CompileStatic
+import org.rundeck.oidc.config.OidcConfiguration
+import org.rundeck.oidc.config.OidcConfigurationFactoryBean
+import org.rundeck.oidc.config.OidcConfigurationValidator
+
+import java.util.Collections
 
 /**
  * Loads the native OIDC extension only after an explicit configuration opt-in.
@@ -50,6 +56,26 @@ class RundeckOidcGrailsPlugin extends Plugin {
             final Boolean oidcEnabled = application.config.getProperty(ENABLED_PROPERTY, Boolean.class, false)
             if (!isEnabled(oidcEnabled)) {
                 return
+            }
+
+            final Map<String, ?> oidcProperties = application.config.rundeck?.security?.oidc instanceof Map
+                    ? (Map<String, ?>) application.config.rundeck.security.oidc
+                    : Collections.<String, Object>emptyMap()
+            final boolean preauthenticatedEnabled = application.config.getProperty(
+                    'rundeck.security.authorization.preauthenticated.enabled',
+                    Boolean.class,
+                    false
+            )
+            final boolean jaasEnabled = application.config.getProperty('rundeck.useJaas', Boolean.class, false)
+            final OidcConfiguration validatedConfiguration = OidcConfiguration.from(
+                    oidcProperties,
+                    preauthenticatedEnabled,
+                    jaasEnabled,
+                    Environment.current != Environment.TEST
+            )
+            new OidcConfigurationValidator().validate(validatedConfiguration)
+            rundeckOidcConfiguration(OidcConfigurationFactoryBean) {
+                configuration = validatedConfiguration
             }
         }
     }
