@@ -49,6 +49,8 @@ dependencies {
     implementation "org.apache.grails:grails-gsp"
     implementation "org.springframework.security:spring-security-oauth2-client"
     implementation "org.springframework.security:spring-security-oauth2-jose"
+    implementation "org.apache.grails:grails-spring-security:${grailsSpringSecurityVersion}"
+    compileOnly "jakarta.servlet:jakarta.servlet-api:${jakartaServletVersion}"
     testImplementation "org.spockframework:spock-core:${spockVersion}"
     testRuntimeOnly "jakarta.servlet:jakarta.servlet-api:${jakartaServletVersion}"
 }

@@ -128,6 +128,12 @@ grails.plugin.springsecurity.interceptUrlMap = [
         [pattern: '/user/error',     access: ['permitAll']],
         [pattern: '/user/logout',    access: ['permitAll']],
         [pattern: '/user/loggedout', access: ['permitAll']],
+        // Native OIDC module (grails-rundeck-oidc): anonymous login entry, sanitized error page
+        // and IdP-initiated endpoints; callback base /login/oauth2/** is already permitted above.
+        [pattern: '/oidc/login/**',              access: ['permitAll']],
+        [pattern: '/oidc/error',                 access: ['permitAll']],
+        [pattern: '/oidc/backchannel-logout/**', access: ['permitAll']],
+        [pattern: '/oauth2/authorization/**',    access: ['permitAll']],
         [pattern: '/feed/**',        access: ['permitAll']],
         [pattern: '/svc/api/**',     access: ['permitAll']],
         [pattern: '/api/**',         access: ['permitAll']],
@@ -144,6 +150,13 @@ grails.plugin.springsecurity.filterChain.chainMap = [
         [pattern: '/user/login',     filters: 'none'],
         [pattern: '/user/reset',     filters: 'none'],
         [pattern: '/j_security_check', filters: 'JOINED_FILTERS,-csrf'], // Form login endpoint - needs auth filters
+        // Native OIDC endpoints must keep the security filters (never `none`); the module
+        // registers its own filters at runtime via OidcSecurityConfigurer.
+        [pattern: '/oidc/login/**',              filters: 'JOINED_FILTERS,-csrf'],
+        [pattern: '/oidc/error',                 filters: 'JOINED_FILTERS,-csrf'],
+        [pattern: '/oidc/backchannel-logout/**', filters: 'JOINED_FILTERS,-csrf'],
+        [pattern: '/oauth2/authorization/**',    filters: 'JOINED_FILTERS,-csrf'],
+        [pattern: '/login/oauth2/code/**',       filters: 'JOINED_FILTERS,-csrf'],
         [pattern: '/error/**',       filters: 'JOINED_FILTERS,-csrf'],
         [pattern: '/user/error',     filters: 'none'],
         [pattern: '/common/error',   filters: 'none'],

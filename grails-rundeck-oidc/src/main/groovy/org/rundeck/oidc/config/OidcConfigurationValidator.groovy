@@ -69,6 +69,7 @@ final class OidcConfigurationValidator {
         validateRange(configuration.maximumAuthenticationAgeSeconds, 'maximumAuthenticationAgeSeconds', 1, 86400)
         validateRange(configuration.maxGroups, 'maxGroups', 1, 256)
         validateRange(configuration.maxGroupLength, 'maxGroupLength', 1, 512)
+        validateRange(configuration.sessionMaximumSessions, 'session.maximumSessions', 1, 16)
 
         if (configuration.providers.isEmpty()) {
             throw new OidcConfigurationException('enabled OIDC requires at least one enabled provider')

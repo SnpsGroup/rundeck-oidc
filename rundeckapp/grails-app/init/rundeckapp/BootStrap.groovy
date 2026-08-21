@@ -332,14 +332,19 @@ class BootStrap {
         }
 
         //Setup the correct authentication provider for the configured authentication mechanism
-        if(grailsApplication.config.getProperty("rundeck.useJaas",Boolean.class, false)) {
-            log.info("Using jaas authentication")
-            // Grails 7/Spring Security 6: OPENID_FILTER removed (OpenID 2.0 deprecated), using FORM_LOGIN_FILTER as reference
-            SpringSecurityUtils.clientRegisterFilter("jaasApiIntegrationFilter", SecurityFilterPosition.FORM_LOGIN_FILTER.order + 150)
-            authenticationManager.providers.add(grailsApplication.mainContext.getBean("jaasAuthProvider"))
-        } else {
-            log.info("Using builtin realm authentication")
-            authenticationManager.providers.add(grailsApplication.mainContext.getBean("realmAuthProvider"))
+        // Native OIDC is a single composition point: when the module bean exists the OIDC mode is
+        // primary and no realm/JAAS provider is added below (plan docs/plans/2026-08-20-rundeck-native-oidc-extension.md).
+        boolean nativeOidc = grailsApplication.mainContext.containsBean('rundeckOidcConfiguration')
+        if(!nativeOidc) {
+            if(grailsApplication.config.getProperty("rundeck.useJaas",Boolean.class, false)) {
+                log.info("Using jaas authentication")
+                // Grails 7/Spring Security 6: OPENID_FILTER removed (OpenID 2.0 deprecated), using FORM_LOGIN_FILTER as reference
+                SpringSecurityUtils.clientRegisterFilter("jaasApiIntegrationFilter", SecurityFilterPosition.FORM_LOGIN_FILTER.order + 150)
+                authenticationManager.providers.add(grailsApplication.mainContext.getBean("jaasAuthProvider"))
+            } else {
+                log.info("Using builtin realm authentication")
+                authenticationManager.providers.add(grailsApplication.mainContext.getBean("realmAuthProvider"))
+            }
         }
 
         if(grailsApplication.config.getProperty("rundeck.security.authorization.preauthenticated.enabled",Boolean.class, false)
@@ -356,6 +361,16 @@ class BootStrap {
 
         if(grailsApplication.config.getProperty("rundeck.security.enforceMaxSessions", Boolean.class, false)) {
             SpringSecurityUtils.clientRegisterFilter("concurrentSessionFilter", SecurityFilterPosition.CONCURRENT_SESSION_FILTER.order)
+        }
+
+        if(nativeOidc) {
+            def oidcConfiguration = org.rundeck.oidc.security.OidcSecurityConfigurer.configure(grailsApplication, authenticationManager)
+            if (oidcConfiguration.breakGlassEnabled) {
+                log.warn("Native OIDC authentication active with break-glass local realm login")
+                authenticationManager.providers.add(grailsApplication.mainContext.getBean("realmAuthProvider"))
+            } else {
+                log.info("Native OIDC authentication active; local realm login is denied")
+            }
         }
 
         String redirectUrl = grailsApplication.config.getProperty("rundeck.logout.redirect.url",String.class, '')

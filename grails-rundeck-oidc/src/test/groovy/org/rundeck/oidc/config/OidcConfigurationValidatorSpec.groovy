@@ -42,8 +42,24 @@ class OidcConfigurationValidatorSpec extends Specification {
 
         then:
         configuration.enabled
+        !configuration.breakGlassEnabled
+        configuration.sessionMaximumSessions == 1
         configuration.providers.keySet() == ['keycloak'] as Set
         configuration.providers.keycloak.roleMappings == ['/rundeck/operators': 'rundeck-operator']
+    }
+
+    def "accepts a break-glass and concurrent session configuration"() {
+        when:
+        OidcConfiguration configuration = OidcConfiguration.from(
+                validConfiguration([breakGlass: [enabled: true], session: [maximumSessions: 4]]),
+                false,
+                false,
+                true)
+        validator.validate(configuration)
+
+        then:
+        configuration.breakGlassEnabled
+        configuration.sessionMaximumSessions == 4
     }
 
     @Unroll
@@ -68,6 +84,9 @@ class OidcConfigurationValidatorSpec extends Specification {
         'a decimal security limit'               | validConfiguration([maxGroups: 1.5G])                                         | false                   | false       || 'integer within range'
         'an overflowing security limit'          | validConfiguration([maxGroups: Long.MAX_VALUE])                               | false                   | false       || 'integer within range'
         'a provider without role mappings'       | validConfiguration([providers: [keycloak: provider([roleMappings: [:]])]])    | false                   | false       || 'roleMappings'
+        'a zero session maximum'                 | validConfiguration([session: [maximumSessions: 0]])                           | false                   | false       || 'session.maximumSessions'
+        'an excessive session maximum'           | validConfiguration([session: [maximumSessions: 17]])                          | false                   | false       || 'session.maximumSessions'
+        'a non-boolean break-glass flag'         | validConfiguration([breakGlass: [enabled: 'yes']])                            | false                   | false       || 'breakGlass.enabled must be a boolean'
         'OIDC combined with pre-authentication'  | validConfiguration()                                                          | true                    | false       || 'pre-authentication'
         'OIDC combined with JAAS'                | validConfiguration()                                                          | false                   | true        || 'JAAS'
     }

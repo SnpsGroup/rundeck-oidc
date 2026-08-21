@@ -16,6 +16,9 @@
 
 package org.rundeck.oidc.compat
 
+import grails.core.GrailsApplication
+import grails.spring.BeanBuilder
+import org.grails.config.PropertySourcesConfig
 import org.rundeck.oidc.RundeckOidcGrailsPlugin
 import spock.lang.Specification
 
@@ -26,5 +29,28 @@ class OidcDisabledCompatibilitySpec extends Specification {
         !RundeckOidcGrailsPlugin.isEnabled(null)
         !RundeckOidcGrailsPlugin.isEnabled(false)
         RundeckOidcGrailsPlugin.isEnabled(true)
+    }
+
+    def "defines no OIDC beans while the extension is disabled"() {
+        given:
+        RundeckOidcGrailsPlugin plugin = new RundeckOidcGrailsPlugin()
+        plugin.grailsApplication = Stub(GrailsApplication) {
+            getConfig() >> new PropertySourcesConfig([rundeck: [security: [oidc: [enabled: false]]]])
+        }
+
+        when:
+        BeanBuilder beanBuilder = new BeanBuilder()
+        beanBuilder.beans(plugin.doWithSpring())
+        def context = beanBuilder.createApplicationContext()
+
+        then:
+        !context.containsBean('rundeckOidcConfiguration')
+        !context.containsBean('oidcAuthenticationProvider')
+        !context.containsBean('oidcAuthorizationRequestRedirectFilter')
+        !context.containsBean('oidcLoginAuthenticationFilter')
+        !context.containsBean('oidcLocalAuthenticationBlockFilter')
+
+        cleanup:
+        context?.close()
     }
 }

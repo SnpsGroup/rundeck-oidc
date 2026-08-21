@@ -67,6 +67,8 @@ final class OidcConfiguration {
     final Map<String, OidcProviderConfiguration> providers
     final boolean preauthenticatedEnabled
     final boolean jaasEnabled
+    final boolean breakGlassEnabled
+    final int sessionMaximumSessions
 
     private OidcConfiguration(
             final boolean enabled,
@@ -85,7 +87,9 @@ final class OidcConfiguration {
             final Set<String> allowedProviderHosts,
             final Map<String, OidcProviderConfiguration> providers,
             final boolean preauthenticatedEnabled,
-            final boolean jaasEnabled
+            final boolean jaasEnabled,
+            final boolean breakGlassEnabled,
+            final int sessionMaximumSessions
     ) {
         this.enabled = enabled
         this.primaryAuthenticationMode = primaryAuthenticationMode
@@ -104,6 +108,8 @@ final class OidcConfiguration {
         this.providers = Collections.unmodifiableMap(new LinkedHashMap<>(providers))
         this.preauthenticatedEnabled = preauthenticatedEnabled
         this.jaasEnabled = jaasEnabled
+        this.breakGlassEnabled = breakGlassEnabled
+        this.sessionMaximumSessions = sessionMaximumSessions
     }
 
     /**
@@ -123,6 +129,8 @@ final class OidcConfiguration {
     ) {
         final Map<String, ?> values = properties ?: Collections.<String, Object>emptyMap()
         final Map<String, ?> network = mapValue(values.get('network'), 'network', Collections.<String, Object>emptyMap())
+        final Map<String, ?> breakGlass = mapValue(values.get('breakGlass'), 'breakGlass', Collections.<String, Object>emptyMap())
+        final Map<String, ?> session = mapValue(values.get('session'), 'session', Collections.<String, Object>emptyMap())
         final Map<String, ?> providerValues = mapValue(values.get('providers'), 'providers', Collections.<String, Object>emptyMap())
         final Map<String, OidcProviderConfiguration> providers = new LinkedHashMap<>()
 
@@ -149,7 +157,9 @@ final class OidcConfiguration {
                 stringSet(network.get('allowedProviderHosts'), 'network.allowedProviderHosts', Collections.<String>emptySet()),
                 providers,
                 preauthenticatedEnabled,
-                jaasEnabled
+                jaasEnabled,
+                booleanValue(breakGlass.get('enabled'), 'breakGlass.enabled', false),
+                integerValue(session.get('maximumSessions'), 'session.maximumSessions', 1)
         )
     }
 

@@ -13,6 +13,10 @@ rundeck:
       maxGroups: 64
       maxGroupLength: 128
       allowedRoles: [rundeck-operator, rundeck-admin]
+      breakGlass:
+        enabled: false
+      session:
+        maximumSessions: 1
       network:
         allowedProviderHosts: [auth.snpsgroup.com]
       providers: {}

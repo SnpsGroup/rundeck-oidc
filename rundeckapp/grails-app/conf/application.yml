@@ -275,6 +275,7 @@ rundeck:
                     - /favicon.ico
                     - /health
                     - /user/reset
+                    - /oidc
                     - /actuator/health
                     - /actuator/health/liveness
                     - /actuator/health/readiness
