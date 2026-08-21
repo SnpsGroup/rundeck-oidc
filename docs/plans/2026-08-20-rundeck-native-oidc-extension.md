@@ -487,7 +487,9 @@ Expected: somente providers habilitados aparecem; ID desconhecido é 404/deny, n
 
 **Step 1: escrever testes para authorization request**
 
-Provar `response_type=code`, PKCE S256, state, nonce, scopes mínimos, redirect exato, `max_age`, `acr_values` e parâmetros por provider.
+Provar `response_type=code`, PKCE S256, state, nonce, scopes mínimos, redirect exato, `max_age` e `acr_values`.
+
+**Restrição de parâmetros de autorização:** a primeira liberação não aceita parâmetros arbitrários por provider. O resolver deriva exclusivamente `max_age` de `maximumAuthenticationAgeSeconds` e `acr_values` de `requiredAcr`, ambos já validados no startup. Qualquer outro parâmetro adicional exigirá extensão explícita do contrato tipado, validação allowlist e cobertura de teste; ele nunca será repassado diretamente da configuração para o IdP.
 
 **Step 2: impedir host-header poisoning**
 

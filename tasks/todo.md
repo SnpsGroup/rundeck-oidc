@@ -33,3 +33,5 @@
 - Os lockfiles do UI Trellis (2.030 URLs) e do package manager legado (773 URLs) foram migrados para o ProGet, sem alterar versões ou integridades. Ambos instalaram e compilaram pelo feed interno.
 - Os scripts `build:app:win32` e `build:library:win32` do UI Trellis passaram a usar sintaxe de `cmd.exe`; antes, ambos declaravam Windows mas usavam atribuição de variável POSIX.
 - A configuração OIDC é ligada apenas quando o feature gate está ativo e rejeita no startup providers inseguros, modos conflitantes, algoritmos simétricos, endpoints não HTTPS, limites inválidos e arquivos de secret inseguros. Nenhum valor de secret é carregado ou persistido nesta etapa.
+- O resolver de secrets, registrations discovered e repositório descartável de authorized clients foram implementados e testados. Tokens OAuth2 não serão mantidos pelo módulo; a injeção do repositório no filtro ocorrerá junto ao `OidcSecurityConfigurer` da Task 8.
+- Em 2026-08-21, foi decidido que a authorization request aceita somente `max_age` derivado de `maximumAuthenticationAgeSeconds` e `acr_values` derivado de `requiredAcr`; não há passagem direta de parâmetros arbitrários por provider.
