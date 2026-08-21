@@ -123,13 +123,13 @@ class OidcConfigurationValidatorSpec extends Specification {
     }
 
     @Requires({ !System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('windows') })
-    def "rejects group-readable client secret files on POSIX filesystems"() {
+    def "rejects group-writable client secret files on POSIX filesystems"() {
         given:
         Path secretFile = createSecretFile('group-readable-secret')
         Files.setPosixFilePermissions(secretFile, [
                 PosixFilePermission.OWNER_READ,
                 PosixFilePermission.OWNER_WRITE,
-                PosixFilePermission.GROUP_READ
+                PosixFilePermission.GROUP_WRITE
         ] as Set)
 
         when:
@@ -139,7 +139,7 @@ class OidcConfigurationValidatorSpec extends Specification {
 
         then:
         OidcConfigurationException exception = thrown()
-        exception.message.contains('group or world permissions')
+        exception.message.contains('group write/execute or world permissions')
     }
 
     private Map<String, Object> validConfiguration(final Map<String, Object> overrides = [:]) {

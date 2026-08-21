@@ -31,7 +31,7 @@ import java.nio.file.attribute.PosixFilePermission
 @CompileStatic
 final class OidcClientSecretFileValidator {
     /**
-     * Requires a regular, non-symlink secret file and forbids group or world permissions on POSIX filesystems.
+     * Requires a regular, non-symlink secret file and permits only owner read/write plus optional group read on POSIX filesystems.
      *
      * @param rawPath configured secret file path
      * @param propertyName configuration property used in the diagnostic
@@ -52,9 +52,11 @@ final class OidcClientSecretFileValidator {
             if (Files.getFileStore(path).supportsFileAttributeView(PosixFileAttributeView.class)) {
                 final Set<PosixFilePermission> permissions = Files.getPosixFilePermissions(path, LinkOption.NOFOLLOW_LINKS)
                 if (permissions.any { PosixFilePermission permission ->
-                    permission.name().startsWith('GROUP_') || permission.name().startsWith('OTHERS_')
+                    permission == PosixFilePermission.GROUP_WRITE
+                            || permission == PosixFilePermission.GROUP_EXECUTE
+                            || permission.name().startsWith('OTHERS_')
                 }) {
-                    throw new OidcConfigurationException("${propertyName} must not grant group or world permissions")
+                    throw new OidcConfigurationException("${propertyName} must not grant group write/execute or world permissions")
                 }
             }
         } catch (OidcConfigurationException exception) {
