@@ -47,11 +47,18 @@ dependencies {
     implementation "org.apache.grails:grails-web-boot"
     implementation "org.apache.grails:grails-logging"
     implementation "org.apache.grails:grails-gsp"
+    // Grails artefact runtimes: they carry the compile-time transforms that give the
+    // module's controller, url mappings and interceptor their framework behaviour.
+    implementation "org.apache.grails:grails-controllers"
+    implementation "org.apache.grails:grails-databinding"
+    implementation "org.apache.grails:grails-url-mappings"
+    implementation "org.apache.grails:grails-interceptors"
     implementation "org.springframework.security:spring-security-oauth2-client"
     implementation "org.springframework.security:spring-security-oauth2-jose"
     implementation "org.apache.grails:grails-spring-security:${grailsSpringSecurityVersion}"
     compileOnly "jakarta.servlet:jakarta.servlet-api:${jakartaServletVersion}"
     testImplementation "org.spockframework:spock-core:${spockVersion}"
+    testImplementation "org.apache.grails:grails-testing-support-web"
     testRuntimeOnly "jakarta.servlet:jakarta.servlet-api:${jakartaServletVersion}"
 }
 
