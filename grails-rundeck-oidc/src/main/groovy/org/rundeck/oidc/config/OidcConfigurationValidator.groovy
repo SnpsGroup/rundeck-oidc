@@ -70,6 +70,12 @@ final class OidcConfigurationValidator {
         validateRange(configuration.maxGroups, 'maxGroups', 1, 256)
         validateRange(configuration.maxGroupLength, 'maxGroupLength', 1, 512)
         validateRange(configuration.sessionMaximumSessions, 'session.maximumSessions', 1, 16)
+        validateRange(configuration.sessionIdleTimeoutMinutes, 'session.idleTimeoutMinutes', 1, 480)
+        validateRange(configuration.sessionAbsoluteTimeoutHours, 'session.absoluteTimeoutHours', 1, 24)
+        validateRange(configuration.logoutReplayCacheTtlSeconds, 'logout.replayCacheTtlSeconds', 30, 3600)
+        validateRange(configuration.logoutReplayCacheMaximumEntries, 'logout.replayCacheMaximumEntries', 100, 1000000)
+        validateRange(configuration.logoutMaximumLogoutTokenAgeSeconds, 'logout.maximumLogoutTokenAgeSeconds', 30, 3600)
+        validatePostLogoutRedirectUri(configuration)
 
         if (configuration.providers.isEmpty()) {
             throw new OidcConfigurationException('enabled OIDC requires at least one enabled provider')
@@ -128,6 +134,29 @@ final class OidcConfigurationValidator {
                 throw new OidcConfigurationException("providers.${provider.registrationId}.roleMappings role '${mapping.value}' is not allowed")
             }
         }
+    }
+
+    /**
+     * The exact post-logout redirect URI is sent to the IdP's end-session endpoint, so it must
+     * stay on the canonical base origin; any other host would be an operator-controlled open
+     * redirect.
+     *
+     * @param configuration validated native OIDC configuration
+     * @throws OidcConfigurationException when the post-logout redirect URI is unsafe
+     */
+    private static void validatePostLogoutRedirectUri(final OidcConfiguration configuration) {
+        final URI postLogoutRedirectUri = configuration.logoutPostLogoutRedirectUri
+        validateUri(postLogoutRedirectUri, 'logout.postLogoutRedirectUri', configuration.productionEnvironment)
+        final URI canonicalBaseUrl = configuration.canonicalBaseUrl
+        if (postLogoutRedirectUri.host != canonicalBaseUrl.host ||
+                effectivePort(postLogoutRedirectUri) != effectivePort(canonicalBaseUrl)) {
+            throw new OidcConfigurationException(
+                    'logout.postLogoutRedirectUri must stay on the canonicalBaseUrl origin')
+        }
+    }
+
+    private static int effectivePort(final URI uri) {
+        uri.port == -1 ? ('https' == uri.scheme ? 443 : 80) : uri.port
     }
 
     private static void validateUri(final URI uri, final String name, final boolean requireHttps) {

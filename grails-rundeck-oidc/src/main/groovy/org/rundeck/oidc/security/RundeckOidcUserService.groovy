@@ -30,10 +30,6 @@ import org.springframework.security.oauth2.core.oidc.OidcUserInfo
 import org.springframework.security.oauth2.core.oidc.user.DefaultOidcUser
 import org.springframework.security.oauth2.core.oidc.user.OidcUser
 
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
-import java.security.NoSuchAlgorithmException
-import java.util.Base64
 import java.util.function.Function
 
 /**
@@ -50,7 +46,6 @@ import java.util.function.Function
  */
 @CompileStatic
 class RundeckOidcUserService extends OidcUserService {
-    private static final String CANONICAL_NAME_PREFIX = 'oidc:'
     private static final String NAME_ATTRIBUTE_KEY = 'sub'
     private static final String SUBJECT_CLAIM = 'sub'
     private static final String ISSUER_CLAIM = 'iss'
@@ -110,25 +105,12 @@ class RundeckOidcUserService extends OidcUserService {
                 idToken,
                 userInfo,
                 NAME_ATTRIBUTE_KEY,
-                canonicalName(issuer, subject))
+                OidcCanonicalPrincipalNames.of(issuer, subject))
     }
 
     private static OAuth2AuthenticationException rejected(final String reason) {
         return new OAuth2AuthenticationException(
                 new OAuth2Error('access_denied', "OIDC user rejected: ${reason}", null))
-    }
-
-    private static String canonicalName(final String issuer, final String subject) {
-        final MessageDigest digest
-        try {
-            digest = MessageDigest.getInstance('SHA-256')
-        } catch (NoSuchAlgorithmException ignored) {
-            throw new IllegalStateException('SHA-256 is not available', ignored)
-        }
-        digest.update(issuer.getBytes(StandardCharsets.UTF_8))
-        digest.update((byte) 0)
-        digest.update(subject.getBytes(StandardCharsets.UTF_8))
-        return CANONICAL_NAME_PREFIX + Base64.getUrlEncoder().withoutPadding().encodeToString(digest.digest())
     }
 
     /**

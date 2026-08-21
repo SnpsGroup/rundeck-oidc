@@ -16,7 +16,16 @@ rundeck:
       breakGlass:
         enabled: false
       session:
+        idleTimeoutMinutes: 30
+        absoluteTimeoutHours: 8
         maximumSessions: 1
+      logout:
+        rpInitiatedEnabled: true
+        backChannelEnabled: false
+        postLogoutRedirectUri: https://ops.snpsgroup.com/user/loggedout
+        replayCacheTtlSeconds: 600
+        replayCacheMaximumEntries: 10000
+        maximumLogoutTokenAgeSeconds: 300
       network:
         allowedProviderHosts: [auth.snpsgroup.com]
       providers: {}

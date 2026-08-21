@@ -22,6 +22,9 @@ import grails.plugin.springsecurity.SpringSecurityUtils
 import grails.plugin.springsecurity.web.GrailsSecurityFilterChain
 import org.rundeck.oidc.config.OidcConfiguration
 import org.rundeck.oidc.secrets.OidcClientSecretResolver
+import org.rundeck.oidc.session.OidcAbsoluteSessionTimeoutFilter
+import org.rundeck.oidc.session.OidcLogoutReplayCache
+import org.rundeck.oidc.session.OidcSessionIndex
 import org.springframework.context.support.GenericApplicationContext
 import org.springframework.security.authentication.AuthenticationManager
 import org.springframework.security.authentication.AuthenticationProvider
@@ -84,6 +87,7 @@ class OidcSecurityConfigurerSpec extends Specification {
         then:
         registeredFilters.keySet() as List == [
                 SecurityFilterPosition.CONCURRENT_SESSION_FILTER.order,
+                SecurityFilterPosition.CONCURRENT_SESSION_FILTER.order + 1,
                 SecurityFilterPosition.LOGOUT_FILTER.order - 1,
                 SecurityFilterPosition.OAUTH2_AUTHORIZATION_REQUEST_FILTER.order,
                 SecurityFilterPosition.OAUTH2_LOGIN_FILTER.order,
@@ -92,6 +96,8 @@ class OidcSecurityConfigurerSpec extends Specification {
         and: 'the merged chain respects the registered order'
         List<Filter> filters = filterChain.filters
         filters.indexOf(context.getBean('concurrentSessionFilter', Filter)) <
+                filters.indexOf(context.getBean('oidcAbsoluteSessionTimeoutFilter', Filter))
+        filters.indexOf(context.getBean('oidcAbsoluteSessionTimeoutFilter', Filter)) <
                 filters.indexOf(context.getBean('oidcLocalAuthenticationBlockFilter', Filter))
         filters.indexOf(context.getBean('oidcLocalAuthenticationBlockFilter', Filter)) <
                 filters.indexOf(context.getBean('oidcAuthorizationRequestRedirectFilter', Filter))
@@ -100,6 +106,22 @@ class OidcSecurityConfigurerSpec extends Specification {
 
         and: 'the OIDC provider joins the shared authentication manager'
         authenticationManager.providers.any { it instanceof OidcAuthorizationCodeAuthenticationProvider }
+    }
+
+    def "registers the back-channel logout filter only when enabled"() {
+        given:
+        OidcConfiguration configuration = configuration([logout: [backChannelEnabled: enabled]])
+        GenericApplicationContext context = oidcContext(configuration)
+
+        when:
+        OidcSecurityConfigurer.configure(grailsApplication(context), authenticationManager)
+
+        then:
+        SpringSecurityUtils.configuredOrderedFilters.containsKey(
+                SecurityFilterPosition.LOGOUT_FILTER.order - 2) == enabled
+
+        where:
+        enabled << [true, false]
     }
 
     def "skips the local login block when break-glass is enabled"() {
@@ -146,7 +168,7 @@ class OidcSecurityConfigurerSpec extends Specification {
         then:
         noExceptionThrown()
         filterChain.filters.count { it.is(context.getBean('concurrentSessionFilter', Filter)) } == 1
-        SpringSecurityUtils.configuredOrderedFilters.size() == 4
+        SpringSecurityUtils.configuredOrderedFilters.size() == 5
     }
 
     def "rejects an authentication manager that cannot host the OIDC provider"() {
@@ -242,11 +264,22 @@ class OidcSecurityConfigurerSpec extends Specification {
                 sessionRegistry: sessionRegistry,
                 authenticationSuccessHandler: new SavedRequestAwareAuthenticationSuccessHandler(),
                 authenticationFailureHandler: new SimpleUrlAuthenticationFailureHandler('/oidc/error')).object
+        OidcSessionIndex sessionIndex = new OidcSessionIndex()
+        OidcAbsoluteSessionTimeoutFilter absoluteTimeoutFilter =
+                new OidcAbsoluteSessionTimeoutFilter(configuration, sessionIndex)
+        OidcBackChannelLogoutFilter backChannelLogoutFilter = new OidcBackChannelLogoutFilter(
+                configuration,
+                registrationRepository,
+                sessionIndex,
+                new OidcLogoutReplayCache(configuration),
+                sessionRegistry)
 
         GenericApplicationContext context = new GenericApplicationContext()
         context.beanFactory.registerSingleton('rundeckOidcConfiguration', configuration)
         context.beanFactory.registerSingleton('oidcAuthenticationProvider', authenticationProvider)
         context.beanFactory.registerSingleton('concurrentSessionFilter', new ConcurrentSessionFilter(sessionRegistry))
+        context.beanFactory.registerSingleton('oidcAbsoluteSessionTimeoutFilter', absoluteTimeoutFilter)
+        context.beanFactory.registerSingleton('oidcBackChannelLogoutFilter', backChannelLogoutFilter)
         context.beanFactory.registerSingleton('oidcLocalAuthenticationBlockFilter', new OidcLocalAuthenticationBlockFilter())
         context.beanFactory.registerSingleton('oidcAuthorizationRequestRedirectFilter', redirectFilter)
         context.beanFactory.registerSingleton('oidcLoginAuthenticationFilter', loginFilter)

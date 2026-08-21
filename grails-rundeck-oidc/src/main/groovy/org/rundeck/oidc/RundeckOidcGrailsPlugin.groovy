@@ -25,16 +25,21 @@ import org.rundeck.oidc.config.OidcConfigurationFactoryBean
 import org.rundeck.oidc.config.OidcConfigurationValidator
 import org.rundeck.oidc.security.DiscardingOAuth2AuthorizedClientRepository
 import org.rundeck.oidc.security.OidcAuthenticationProviderFactoryBean
+import org.rundeck.oidc.security.OidcAuthenticationSuccessHandler
+import org.rundeck.oidc.security.OidcBackChannelLogoutFilter
 import org.rundeck.oidc.security.OidcClientRegistrationRepositoryFactoryBean
 import org.rundeck.oidc.security.OidcLocalAuthenticationBlockFilter
 import org.rundeck.oidc.security.OidcLoginAuthenticationFilterFactoryBean
+import org.rundeck.oidc.security.OidcLogoutSuccessHandler
 import org.rundeck.oidc.security.RundeckOidcAuthorizationRequestResolver
 import org.rundeck.oidc.security.RundeckOidcUserService
 import org.rundeck.oidc.security.BoundedOidcAuthorizationRequestRepository
 import org.rundeck.oidc.secrets.OidcClientSecretResolver
+import org.rundeck.oidc.session.OidcAbsoluteSessionTimeoutFilter
+import org.rundeck.oidc.session.OidcLogoutReplayCache
+import org.rundeck.oidc.session.OidcSessionIndex
 import org.springframework.boot.web.servlet.FilterRegistrationBean
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestRedirectFilter
-import org.springframework.security.web.authentication.SavedRequestAwareAuthenticationSuccessHandler
 import org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler
 
 import java.util.Collections
@@ -45,6 +50,12 @@ import java.util.Collections
 @CompileStatic
 class RundeckOidcGrailsPlugin extends Plugin {
     static final String ENABLED_PROPERTY = 'rundeck.security.oidc.enabled'
+
+    /**
+     * Bean definitions of this plugin must be registered after the spring-security-core
+     * plugin's so the OIDC logout success handler overrides the default one.
+     */
+    List loadAfter = ['springSecurityCore']
 
     /**
      * Determines whether the OIDC extension may register its runtime components.
@@ -117,7 +128,13 @@ class RundeckOidcGrailsPlugin extends Plugin {
                 configuration = validatedConfiguration
                 oidcUserService = ref('oidcUserService')
             }
-            oidcAuthenticationSuccessHandler(SavedRequestAwareAuthenticationSuccessHandler) {
+            oidcSessionIndex(OidcSessionIndex)
+            oidcLogoutReplayCache(OidcLogoutReplayCache, ref('rundeckOidcConfiguration'))
+            oidcAuthenticationSuccessHandler(
+                    OidcAuthenticationSuccessHandler,
+                    ref('rundeckOidcConfiguration'),
+                    ref('oidcSessionIndex')
+            ) {
                 defaultTargetUrl = '/'
             }
             oidcAuthenticationFailureHandler(SimpleUrlAuthenticationFailureHandler, '/oidc/error')
@@ -136,6 +153,42 @@ class RundeckOidcGrailsPlugin extends Plugin {
                     ref('oidcAuthorizationRequestResolver')
             )
             oidcLocalAuthenticationBlockFilter(OidcLocalAuthenticationBlockFilter)
+            oidcAbsoluteSessionTimeoutFilter(
+                    OidcAbsoluteSessionTimeoutFilter,
+                    ref('rundeckOidcConfiguration'),
+                    ref('oidcSessionIndex')
+            )
+            oidcBackChannelLogoutFilter(
+                    OidcBackChannelLogoutFilter,
+                    ref('rundeckOidcConfiguration'),
+                    ref('oidcClientRegistrationRepository'),
+                    ref('oidcSessionIndex'),
+                    ref('oidcLogoutReplayCache'),
+                    ref('sessionRegistry')
+            )
+
+            // RP-initiated logout: overrides the spring-security-core success handler (this plugin
+            // loads after it) so the core GET /user/logout flow keeps invalidating session, cookie
+            // and security context through the standard logout handlers, and only the final
+            // redirect changes: towards the IdP end-session endpoint when enabled, otherwise the
+            // usual post-logout page. Fallback properties mirror the core bean definition so
+            // disabled/local behaviour stays identical.
+            final String afterLogoutUrl = config.getProperty(
+                    'grails.plugin.springsecurity.logout.afterLogoutUrl', String, '/user/loggedout')
+            logoutSuccessHandler(
+                    OidcLogoutSuccessHandler,
+                    ref('rundeckOidcConfiguration'),
+                    ref('oidcClientRegistrationRepository')
+            ) {
+                redirectStrategy = ref('redirectStrategy')
+                defaultTargetUrl = afterLogoutUrl
+                alwaysUseDefaultTargetUrl = config.getProperty(
+                        'grails.plugin.springsecurity.logout.alwaysUseDefaultTargetUrl', Boolean, false)
+                targetUrlParameter = config.getProperty(
+                        'grails.plugin.springsecurity.logout.targetUrlParameter', String, null)
+                useReferer = config.getProperty(
+                        'grails.plugin.springsecurity.logout.redirectToReferer', Boolean, false)
+            }
 
             // Prevent the servlet container from executing the security-chain filters twice.
             oidcLoginAuthenticationFilterDeregistrationBean(FilterRegistrationBean) {
@@ -148,6 +201,14 @@ class RundeckOidcGrailsPlugin extends Plugin {
             }
             oidcLocalAuthenticationBlockFilterDeregistrationBean(FilterRegistrationBean) {
                 filter = ref('oidcLocalAuthenticationBlockFilter')
+                enabled = false
+            }
+            oidcAbsoluteSessionTimeoutFilterDeregistrationBean(FilterRegistrationBean) {
+                filter = ref('oidcAbsoluteSessionTimeoutFilter')
+                enabled = false
+            }
+            oidcBackChannelLogoutFilterDeregistrationBean(FilterRegistrationBean) {
+                filter = ref('oidcBackChannelLogoutFilter')
                 enabled = false
             }
         }

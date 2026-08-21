@@ -46,6 +46,40 @@ class OidcConfigurationValidatorSpec extends Specification {
         configuration.sessionMaximumSessions == 1
         configuration.providers.keySet() == ['keycloak'] as Set
         configuration.providers.keycloak.roleMappings == ['/rundeck/operators': 'rundeck-operator']
+
+        and: 'session and logout defaults are applied'
+        configuration.sessionIdleTimeoutMinutes == 30
+        configuration.sessionAbsoluteTimeoutHours == 8
+        configuration.logoutRpInitiatedEnabled
+        !configuration.logoutBackChannelEnabled
+        configuration.logoutPostLogoutRedirectUri.toString() == 'https://ops.snpsgroup.com/user/loggedout'
+        configuration.logoutReplayCacheTtlSeconds == 600
+        configuration.logoutReplayCacheMaximumEntries == 10000
+        configuration.logoutMaximumLogoutTokenAgeSeconds == 300
+    }
+
+    def "accepts explicit session and logout controls on the canonical origin"() {
+        when:
+        OidcConfiguration configuration = OidcConfiguration.from(validConfiguration([
+                session: [idleTimeoutMinutes: 15, absoluteTimeoutHours: 12, maximumSessions: 2],
+                logout : [
+                        rpInitiatedEnabled: true,
+                        backChannelEnabled: true,
+                        postLogoutRedirectUri: 'https://ops.snpsgroup.com/user/loggedout',
+                        replayCacheTtlSeconds: 120,
+                        replayCacheMaximumEntries: 500,
+                        maximumLogoutTokenAgeSeconds: 120,
+                ]
+        ]), false, false, true)
+        validator.validate(configuration)
+
+        then:
+        configuration.sessionIdleTimeoutMinutes == 15
+        configuration.sessionAbsoluteTimeoutHours == 12
+        configuration.logoutBackChannelEnabled
+        configuration.logoutReplayCacheTtlSeconds == 120
+        configuration.logoutReplayCacheMaximumEntries == 500
+        configuration.logoutMaximumLogoutTokenAgeSeconds == 120
     }
 
     def "accepts a break-glass and concurrent session configuration"() {
@@ -86,6 +120,19 @@ class OidcConfigurationValidatorSpec extends Specification {
         'a provider without role mappings'       | validConfiguration([providers: [keycloak: provider([roleMappings: [:]])]])    | false                   | false       || 'roleMappings'
         'a zero session maximum'                 | validConfiguration([session: [maximumSessions: 0]])                           | false                   | false       || 'session.maximumSessions'
         'an excessive session maximum'           | validConfiguration([session: [maximumSessions: 17]])                          | false                   | false       || 'session.maximumSessions'
+        'a zero idle timeout'                    | validConfiguration([session: [idleTimeoutMinutes: 0]])                        | false                   | false       || 'session.idleTimeoutMinutes'
+        'an excessive idle timeout'              | validConfiguration([session: [idleTimeoutMinutes: 481]])                      | false                   | false       || 'session.idleTimeoutMinutes'
+        'a zero absolute timeout'                | validConfiguration([session: [absoluteTimeoutHours: 0]])                      | false                   | false       || 'session.absoluteTimeoutHours'
+        'an excessive absolute timeout'          | validConfiguration([session: [absoluteTimeoutHours: 25]])                     | false                   | false       || 'session.absoluteTimeoutHours'
+        'a short replay cache TTL'               | validConfiguration([logout: [replayCacheTtlSeconds: 29]])                     | false                   | false       || 'logout.replayCacheTtlSeconds'
+        'an excessive replay cache TTL'          | validConfiguration([logout: [replayCacheTtlSeconds: 3601]])                   | false                   | false       || 'logout.replayCacheTtlSeconds'
+        'a tiny replay cache'                    | validConfiguration([logout: [replayCacheMaximumEntries: 99]])                 | false                   | false       || 'logout.replayCacheMaximumEntries'
+        'an excessive replay cache'              | validConfiguration([logout: [replayCacheMaximumEntries: 1000001]])            | false                   | false       || 'logout.replayCacheMaximumEntries'
+        'a short logout token age'               | validConfiguration([logout: [maximumLogoutTokenAgeSeconds: 29]])              | false                   | false       || 'logout.maximumLogoutTokenAgeSeconds'
+        'an excessive logout token age'          | validConfiguration([logout: [maximumLogoutTokenAgeSeconds: 3601]])            | false                   | false       || 'logout.maximumLogoutTokenAgeSeconds'
+        'a foreign-origin post-logout redirect'  | validConfiguration([logout: [postLogoutRedirectUri: 'https://evil.example.com/bye']]) | false         | false       || 'canonicalBaseUrl origin'
+        'an HTTP post-logout redirect'           | validConfiguration([logout: [postLogoutRedirectUri: 'http://ops.snpsgroup.com/user/loggedout']]) | false    | false       || 'logout.postLogoutRedirectUri must use HTTPS'
+        'a relative post-logout redirect'        | validConfiguration([logout: [postLogoutRedirectUri: '/user/loggedout']])      | false                   | false       || 'logout.postLogoutRedirectUri must be an absolute URI'
         'a non-boolean break-glass flag'         | validConfiguration([breakGlass: [enabled: 'yes']])                            | false                   | false       || 'breakGlass.enabled must be a boolean'
         'OIDC combined with pre-authentication'  | validConfiguration()                                                          | true                    | false       || 'pre-authentication'
         'OIDC combined with JAAS'                | validConfiguration()                                                          | false                   | true        || 'JAAS'

@@ -69,6 +69,14 @@ final class OidcConfiguration {
     final boolean jaasEnabled
     final boolean breakGlassEnabled
     final int sessionMaximumSessions
+    final int sessionIdleTimeoutMinutes
+    final int sessionAbsoluteTimeoutHours
+    final boolean logoutRpInitiatedEnabled
+    final boolean logoutBackChannelEnabled
+    final URI logoutPostLogoutRedirectUri
+    final int logoutReplayCacheTtlSeconds
+    final int logoutReplayCacheMaximumEntries
+    final int logoutMaximumLogoutTokenAgeSeconds
 
     private OidcConfiguration(
             final boolean enabled,
@@ -89,7 +97,15 @@ final class OidcConfiguration {
             final boolean preauthenticatedEnabled,
             final boolean jaasEnabled,
             final boolean breakGlassEnabled,
-            final int sessionMaximumSessions
+            final int sessionMaximumSessions,
+            final int sessionIdleTimeoutMinutes,
+            final int sessionAbsoluteTimeoutHours,
+            final boolean logoutRpInitiatedEnabled,
+            final boolean logoutBackChannelEnabled,
+            final URI logoutPostLogoutRedirectUri,
+            final int logoutReplayCacheTtlSeconds,
+            final int logoutReplayCacheMaximumEntries,
+            final int logoutMaximumLogoutTokenAgeSeconds
     ) {
         this.enabled = enabled
         this.primaryAuthenticationMode = primaryAuthenticationMode
@@ -110,6 +126,14 @@ final class OidcConfiguration {
         this.jaasEnabled = jaasEnabled
         this.breakGlassEnabled = breakGlassEnabled
         this.sessionMaximumSessions = sessionMaximumSessions
+        this.sessionIdleTimeoutMinutes = sessionIdleTimeoutMinutes
+        this.sessionAbsoluteTimeoutHours = sessionAbsoluteTimeoutHours
+        this.logoutRpInitiatedEnabled = logoutRpInitiatedEnabled
+        this.logoutBackChannelEnabled = logoutBackChannelEnabled
+        this.logoutPostLogoutRedirectUri = logoutPostLogoutRedirectUri
+        this.logoutReplayCacheTtlSeconds = logoutReplayCacheTtlSeconds
+        this.logoutReplayCacheMaximumEntries = logoutReplayCacheMaximumEntries
+        this.logoutMaximumLogoutTokenAgeSeconds = logoutMaximumLogoutTokenAgeSeconds
     }
 
     /**
@@ -131,6 +155,7 @@ final class OidcConfiguration {
         final Map<String, ?> network = mapValue(values.get('network'), 'network', Collections.<String, Object>emptyMap())
         final Map<String, ?> breakGlass = mapValue(values.get('breakGlass'), 'breakGlass', Collections.<String, Object>emptyMap())
         final Map<String, ?> session = mapValue(values.get('session'), 'session', Collections.<String, Object>emptyMap())
+        final Map<String, ?> logout = mapValue(values.get('logout'), 'logout', Collections.<String, Object>emptyMap())
         final Map<String, ?> providerValues = mapValue(values.get('providers'), 'providers', Collections.<String, Object>emptyMap())
         final Map<String, OidcProviderConfiguration> providers = new LinkedHashMap<>()
 
@@ -140,12 +165,13 @@ final class OidcConfiguration {
             providers.put(registrationId, providerFrom(registrationId, provider))
         }
 
+        final URI canonicalBaseUrl = uriValue(values.get('canonicalBaseUrl'), 'canonicalBaseUrl', 'https://localhost')
         return new OidcConfiguration(
                 booleanValue(values.get('enabled'), 'enabled', false),
                 PrimaryAuthenticationMode.fromConfigurationValue(stringValue(values.get('primaryAuthenticationMode'), 'primaryAuthenticationMode', 'local_realm')),
                 booleanValue(values.get('strictProduction'), 'strictProduction', true),
                 productionEnvironment,
-                uriValue(values.get('canonicalBaseUrl'), 'canonicalBaseUrl', 'https://localhost'),
+                canonicalBaseUrl,
                 booleanValue(values.get('requireMappedRole'), 'requireMappedRole', true),
                 integerValue(values.get('allowedClockSkewSeconds'), 'allowedClockSkewSeconds', 60),
                 integerValue(values.get('authorizationRequestTtlSeconds'), 'authorizationRequestTtlSeconds', 300),
@@ -159,8 +185,29 @@ final class OidcConfiguration {
                 preauthenticatedEnabled,
                 jaasEnabled,
                 booleanValue(breakGlass.get('enabled'), 'breakGlass.enabled', false),
-                integerValue(session.get('maximumSessions'), 'session.maximumSessions', 1)
+                integerValue(session.get('maximumSessions'), 'session.maximumSessions', 1),
+                integerValue(session.get('idleTimeoutMinutes'), 'session.idleTimeoutMinutes', 30),
+                integerValue(session.get('absoluteTimeoutHours'), 'session.absoluteTimeoutHours', 8),
+                booleanValue(logout.get('rpInitiatedEnabled'), 'logout.rpInitiatedEnabled', true),
+                booleanValue(logout.get('backChannelEnabled'), 'logout.backChannelEnabled', false),
+                uriValue(logout.get('postLogoutRedirectUri'), 'logout.postLogoutRedirectUri',
+                        defaultPostLogoutRedirectUri(canonicalBaseUrl)),
+                integerValue(logout.get('replayCacheTtlSeconds'), 'logout.replayCacheTtlSeconds', 600),
+                integerValue(logout.get('replayCacheMaximumEntries'), 'logout.replayCacheMaximumEntries', 10000),
+                integerValue(logout.get('maximumLogoutTokenAgeSeconds'), 'logout.maximumLogoutTokenAgeSeconds', 300)
         )
+    }
+
+    /**
+     * Derives the exact post-logout redirect URI from the canonical base URL when it is not
+     * configured explicitly, keeping the RP-initiated logout landing on Rundeck's own page.
+     *
+     * @param canonicalBaseUrl the validated canonical base URL
+     * @return the default post-logout redirect URI value
+     */
+    private static String defaultPostLogoutRedirectUri(final URI canonicalBaseUrl) {
+        final String base = canonicalBaseUrl == null ? 'https://localhost' : canonicalBaseUrl.toString()
+        return "${base.replaceAll('/+$', '')}/user/loggedout"
     }
 
     private static OidcProviderConfiguration providerFrom(final String registrationId, final Map<String, ?> values) {

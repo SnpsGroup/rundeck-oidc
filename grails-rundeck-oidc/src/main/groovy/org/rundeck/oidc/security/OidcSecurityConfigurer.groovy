@@ -54,12 +54,16 @@ import java.util.function.Function
  * orders relative to {@link SecurityFilterPosition} anchors.
  *
  * <p>Client-registered filters are ordered among themselves after the standard chain filters:
- * concurrent session control ({@code CONCURRENT_SESSION_FILTER}), the local login block
+ * concurrent session control ({@code CONCURRENT_SESSION_FILTER}), the absolute session timeout
+ * ({@code CONCURRENT_SESSION_FILTER + 1}), the back-channel logout receiver
+ * ({@code LOGOUT_FILTER - 2}, only when enabled), the local login block
  * ({@code LOGOUT_FILTER - 1}, before any OIDC processing), the authorization redirect
  * ({@code OAUTH2_AUTHORIZATION_REQUEST_FILTER}) and the login callback
  * ({@code OAUTH2_LOGIN_FILTER}); all remain before the session-management and
- * exception-translation anchors. Each filter bean also carries a disabled servlet
- * registration so the servlet container cannot execute it twice.</p>
+ * exception-translation anchors. RP-initiated logout reuses the core logout filter: the module
+ * overrides the {@code logoutSuccessHandler} bean instead of adding a second logout filter.
+ * Each filter bean also carries a disabled servlet registration so the servlet container
+ * cannot execute it twice.</p>
  */
 @CompileStatic
 final class OidcSecurityConfigurer {
@@ -70,6 +74,8 @@ final class OidcSecurityConfigurer {
     static final String BEAN_LOCAL_AUTHENTICATION_BLOCK_FILTER = 'oidcLocalAuthenticationBlockFilter'
     static final String BEAN_AUTHORIZATION_REQUEST_REDIRECT_FILTER = 'oidcAuthorizationRequestRedirectFilter'
     static final String BEAN_LOGIN_AUTHENTICATION_FILTER = 'oidcLoginAuthenticationFilter'
+    static final String BEAN_ABSOLUTE_SESSION_TIMEOUT_FILTER = 'oidcAbsoluteSessionTimeoutFilter'
+    static final String BEAN_BACKCHANNEL_LOGOUT_FILTER = 'oidcBackChannelLogoutFilter'
 
     /**
      * Canonical OIDC authorization-code callback path prefix; the enabled registration
@@ -106,6 +112,16 @@ final class OidcSecurityConfigurer {
 
         registerAuthenticationProvider(context, authenticationManager)
         registerConcurrentSessionFilter()
+        SpringSecurityUtils.clientRegisterFilter(
+                BEAN_ABSOLUTE_SESSION_TIMEOUT_FILTER,
+                SecurityFilterPosition.CONCURRENT_SESSION_FILTER.order + 1
+        )
+        if (configuration.logoutBackChannelEnabled) {
+            SpringSecurityUtils.clientRegisterFilter(
+                    BEAN_BACKCHANNEL_LOGOUT_FILTER,
+                    SecurityFilterPosition.LOGOUT_FILTER.order - 2
+            )
+        }
         if (!configuration.breakGlassEnabled) {
             SpringSecurityUtils.clientRegisterFilter(
                     BEAN_LOCAL_AUTHENTICATION_BLOCK_FILTER,
