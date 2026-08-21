@@ -17,7 +17,7 @@ The upstream authentication characterization command is:
   --tests 'rundeck.UtilityTagLibSpec'
 ```
 
-On 2026-08-20 the workspace was provisioned with Java 17 and Node 24.18.0 through NVM. The Node version gates passed, but the UI dependency install failed with npm `E401`. No baseline result is claimed until valid local registry authentication is available and the command passes.
+On 2026-08-20 the workspace was provisioned with Java 17 and Node 24.18.0 through NVM. The initial UI dependency install failed with npm `E401` against the previous registry. After migrating the UI registries and lockfiles to the internal ProGet feed, the command above passed in 16m11s. Both UI dependency installs and their Windows builds completed before the authentication tests ran.
 
 ## Update procedure
 
