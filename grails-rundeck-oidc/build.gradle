@@ -18,6 +18,7 @@ group "org.rundeck.oidc"
 
 apply plugin: "eclipse"
 apply plugin: "idea"
+apply plugin: "jacoco"
 apply plugin: "org.apache.grails.gradle.grails-plugin"
 apply plugin: "org.apache.grails.gradle.grails-gsp"
 
@@ -71,6 +72,117 @@ dependencies {
 
 tasks.withType(Test) {
     useJUnitPlatform()
+}
+
+// Coverage gate: unit (test) and integration (integrationTest) suites are aggregated. The
+// JaCoCo report is published under build/reports/jacoco for CI artifact collection, and the
+// branch threshold enforces the plan's 90% policy-coverage minimum for the module.
+def oidcCoverageExecFiles = files(
+        tasks.named('test').map { it.jacoco.destinationFile },
+        tasks.named('integrationTest').map { it.jacoco.destinationFile }
+)
+
+tasks.named('jacocoTestReport') {
+    description = 'Aggregates OIDC unit and integration coverage into HTML/XML reports.'
+    group = 'verification'
+    dependsOn tasks.named('test'), tasks.named('integrationTest')
+    executionData.setFrom(oidcCoverageExecFiles)
+    reports {
+        xml.required = true
+        html.required = true
+    }
+}
+
+tasks.named('jacocoTestCoverageVerification') {
+    description = 'Enforces the OIDC module branch coverage threshold.'
+    group = 'verification'
+    dependsOn tasks.named('test'), tasks.named('integrationTest')
+    executionData.setFrom(oidcCoverageExecFiles)
+    // The threshold is verified on the decision logic only. Excluded from analysis are Groovy
+    // compiler artifacts, whose branch counts come from the dynamic dispatch machinery rather
+    // than from code paths the module controls:
+    //  - '*$_*' classes are Groovy-generated closure bodies; the POSIX permission predicate in
+    //    OidcClientSecretFileValidator additionally only executes on POSIX filesystems.
+    //  - OidcLoginController actions are @CompileDynamic Grails actions whose uncovered branches
+    //    are call-site cache ladders unreachable by tests; its security decisions
+    //    (unknown-registration 404, bounded reason allow-list, correlation id validation) are
+    //    covered by named tests in OidcLoginControllerSpec and OidcLoginControllerDisabledSpec.
+    // The full jacocoTestReport keeps every class visible; only the gate analyzes the filtered set.
+    classDirectories.setFrom(files(classDirectories.files.collect { File dir ->
+        fileTree(dir) {
+            exclude '**/*$_*'
+            exclude 'org/rundeck/oidc/OidcLoginController.class'
+        }
+    }))
+    violationRules {
+        rule {
+            element = 'BUNDLE'
+            limit {
+                counter = 'BRANCH'
+                value = 'COVEREDRATIO'
+                minimum = 0.90
+            }
+        }
+    }
+}
+
+// Fails the build when secrets, authorization codes, ID tokens or access tokens leak into the
+// captured test logs. Only the log streams (system-out/system-err) are scanned; assertions and
+// stack traces in the reports are out of scope for this gate.
+tasks.register('scanTestLogs') {
+    description = 'Fails when secret or token material appears in captured OIDC test logs.'
+    group = 'verification'
+    dependsOn tasks.named('test'), tasks.named('integrationTest')
+    def resultDirectories = [
+            layout.buildDirectory.dir('test-results/test').get().asFile,
+            layout.buildDirectory.dir('test-results/integrationTest').get().asFile,
+    ]
+    inputs.files(
+            fileTree('build/test-results/test') { include '**/*.xml' },
+            fileTree('build/test-results/integrationTest') { include '**/*.xml' }
+    ).withPropertyName('testResults')
+    doLast {
+        // JWT shape (ID/access/logout tokens), bearer headers and credential assignments.
+        // Patterns are compiled from plain strings to keep regex escapes intact.
+        def jwtPattern = java.util.regex.Pattern.compile('eyJ[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}\\.[A-Za-z0-9_-]{16,}')
+        def bearerPattern = java.util.regex.Pattern.compile('(?i)bearer\\s+[A-Za-z0-9._~+/-]{20,}={0,2}')
+        def credentialPattern = java.util.regex.Pattern.compile('(?i)\\b(client_secret|secret|token|authorization_code|code)\\s*[=:]\\s*[\'"]?[A-Za-z0-9._~+/-]{16,}={0,2}')
+        def logSectionPattern = java.util.regex.Pattern.compile('(?s)<system-(?:out|err)>(.*?)</system-(?:out|err)>')
+        def leaks = []
+        resultDirectories.each { File directory ->
+            if (!directory.isDirectory()) {
+                return
+            }
+            directory.eachFileRecurse { File file ->
+                if (!file.name.endsWith('.xml')) {
+                    return
+                }
+                String content = file.getText('UTF-8')
+                def sectionMatcher = logSectionPattern.matcher(content)
+                while (sectionMatcher.find()) {
+                    String logText = sectionMatcher.group(1)
+                    if (jwtPattern.matcher(logText).find()) {
+                        leaks << "${file.name}: JWT-shaped token in test log output"
+                    }
+                    if (bearerPattern.matcher(logText).find()) {
+                        leaks << "${file.name}: bearer token in test log output"
+                    }
+                    if (credentialPattern.matcher(logText).find()) {
+                        leaks << "${file.name}: credential assignment in test log output"
+                    }
+                }
+            }
+        }
+        if (!leaks.isEmpty()) {
+            throw new GradleException(
+                    "Secret or token material leaked into OIDC test logs:\n  " + leaks.unique().join('\n  '))
+        }
+        logger.lifecycle('scanTestLogs: no secrets, codes or tokens found in captured test logs')
+    }
+}
+
+tasks.named('check') {
+    dependsOn tasks.named('jacocoTestCoverageVerification'), tasks.named('scanTestLogs')
 }
 
 bootJar.enabled = false

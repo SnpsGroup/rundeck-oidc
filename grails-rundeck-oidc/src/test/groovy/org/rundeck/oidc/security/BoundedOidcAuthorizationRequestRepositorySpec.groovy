@@ -196,6 +196,96 @@ class BoundedOidcAuthorizationRequestRepositorySpec extends Specification {
         300 | -1
     }
 
+    def "rejects saving an authorization request without state"() {
+        given:
+        BoundedOidcAuthorizationRequestRepository repository = new BoundedOidcAuthorizationRequestRepository(clock, 300, 4)
+        OAuth2AuthorizationRequest stateless = OAuth2AuthorizationRequest.authorizationCode()
+                .clientId('rundeck-ops')
+                .authorizationUri('https://auth.snpsgroup.com/authorize')
+                .redirectUri('https://ops.snpsgroup.com/login/oauth2/code/keycloak')
+                .scopes(['openid'] as Set)
+                .build()
+
+        when:
+        repository.saveAuthorizationRequest(stateless, requestWithState(null), Mock(HttpServletResponse))
+
+        then:
+        thrown(IllegalArgumentException)
+    }
+
+    def "rejects saving an authorization request with empty state"() {
+        given:
+        BoundedOidcAuthorizationRequestRepository repository = new BoundedOidcAuthorizationRequestRepository(clock, 300, 4)
+
+        when:
+        repository.saveAuthorizationRequest(authorizationRequest(''), requestWithState(null), Mock(HttpServletResponse))
+
+        then:
+        thrown(IllegalArgumentException)
+    }
+
+    def "loading and removing with an empty state parameter fail closed"() {
+        given:
+        BoundedOidcAuthorizationRequestRepository repository = new BoundedOidcAuthorizationRequestRepository(clock, 300, 4)
+
+        expect:
+        repository.loadAuthorizationRequest(requestWithState('')) == null
+        repository.removeAuthorizationRequest(requestWithState(''), Mock(HttpServletResponse)) == null
+    }
+
+    def "updating an existing state while saturated does not evict other entries"() {
+        given:
+        BoundedOidcAuthorizationRequestRepository repository = new BoundedOidcAuthorizationRequestRepository(clock, 300, 2)
+        repository.saveAuthorizationRequest(authorizationRequest('state-1'), requestWithState(null), Mock(HttpServletResponse))
+        repository.saveAuthorizationRequest(authorizationRequest('state-2'), requestWithState(null), Mock(HttpServletResponse))
+
+        when: 'the saturated store receives an update for a state it already holds'
+        repository.saveAuthorizationRequest(authorizationRequest('state-2'), requestWithState(null), Mock(HttpServletResponse))
+
+        then: 'no other entry is evicted'
+        storedRequests().keySet() == ['state-1', 'state-2'] as Set
+    }
+
+    def "a non-map session attribute fails closed on load and is replaced on save"() {
+        given:
+        sessionStore.put(BoundedOidcAuthorizationRequestRepository.SESSION_ATTRIBUTE, 'not-a-map')
+        BoundedOidcAuthorizationRequestRepository repository = new BoundedOidcAuthorizationRequestRepository(clock, 300, 4)
+
+        expect: 'loading refuses the foreign attribute'
+        repository.loadAuthorizationRequest(requestWithState('state-1')) == null
+        repository.removeAuthorizationRequest(requestWithState('state-1'), Mock(HttpServletResponse)) == null
+
+        when: 'saving replaces the foreign attribute with a fresh store'
+        repository.saveAuthorizationRequest(authorizationRequest('state-1'), requestWithState(null), Mock(HttpServletResponse))
+
+        then:
+        storedRequests().keySet() == ['state-1'] as Set
+        repository.loadAuthorizationRequest(requestWithState('state-1')) != null
+    }
+
+    def "removing an expired state fails closed"() {
+        given:
+        BoundedOidcAuthorizationRequestRepository repository = new BoundedOidcAuthorizationRequestRepository(clock, 300, 4)
+        repository.saveAuthorizationRequest(authorizationRequest('state-1'), requestWithState(null), Mock(HttpServletResponse))
+
+        when: 'the entry expires'
+        clock.currentMillis += 301_000L
+
+        then:
+        repository.removeAuthorizationRequest(requestWithState('state-1'), Mock(HttpServletResponse)) == null
+    }
+
+    def "removing without a session fails closed"() {
+        given:
+        BoundedOidcAuthorizationRequestRepository repository = new BoundedOidcAuthorizationRequestRepository(clock, 300, 4)
+        HttpServletRequest detachedRequest = Mock(HttpServletRequest)
+        detachedRequest.getParameter('state') >> 'state-1'
+        detachedRequest.getSession(false) >> null
+
+        expect:
+        repository.removeAuthorizationRequest(detachedRequest, Mock(HttpServletResponse)) == null
+    }
+
     private Map<String, ?> storedRequests() {
         (Map<String, ?>) sessionStore.get(BoundedOidcAuthorizationRequestRepository.SESSION_ATTRIBUTE)
     }

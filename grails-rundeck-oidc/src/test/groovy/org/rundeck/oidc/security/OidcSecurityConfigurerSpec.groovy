@@ -141,17 +141,50 @@ class OidcSecurityConfigurerSpec extends Specification {
 
     def "does nothing when the module configuration bean is absent"() {
         given:
-        GenericApplicationContext emptyContext = new GenericApplicationContext()
-        emptyContext.refresh()
+        GenericApplicationContext context = new GenericApplicationContext()
+        context.refresh()
 
         when:
-        OidcConfiguration result = OidcSecurityConfigurer.configure(grailsApplication(emptyContext), authenticationManager)
+        OidcConfiguration result = OidcSecurityConfigurer.configure(grailsApplication(context), authenticationManager)
 
         then:
         result == null
         SpringSecurityUtils.configuredOrderedFilters.isEmpty()
-        filterChain.filters.size() == 2
-        authenticationManager.providers.size() == 1
+    }
+
+    def "does nothing when the registered configuration is disabled"() {
+        given:
+        OidcConfiguration disabled = OidcConfiguration.from([enabled: false], false, false, true)
+        GenericApplicationContext context = new GenericApplicationContext()
+        context.beanFactory.registerSingleton('rundeckOidcConfiguration', disabled)
+        context.refresh()
+
+        when:
+        OidcConfiguration result = OidcSecurityConfigurer.configure(grailsApplication(context), authenticationManager)
+
+        then:
+        result == null
+        SpringSecurityUtils.configuredOrderedFilters.isEmpty()
+    }
+
+    def "configuring twice fails fast and never duplicates the authentication provider"() {
+        given:
+        OidcConfiguration configuration = configuration([breakGlass: [enabled: false]])
+        GenericApplicationContext context = oidcContext(configuration)
+        GrailsApplication application = grailsApplication(context)
+
+        when: 'the first composition succeeds'
+        OidcSecurityConfigurer.configure(application, authenticationManager)
+
+        then:
+        authenticationManager.providers.count { it instanceof OidcAuthorizationCodeAuthenticationProvider } == 1
+
+        when: 'a second composition is attempted against the same chain'
+        OidcSecurityConfigurer.configure(application, authenticationManager)
+
+        then: 'it fails fast at filter registration and the provider stays registered exactly once'
+        thrown(AssertionError)
+        authenticationManager.providers.count { it instanceof OidcAuthorizationCodeAuthenticationProvider } == 1
     }
 
     def "reuses the concurrent session filter already registered by enforceMaxSessions"() {

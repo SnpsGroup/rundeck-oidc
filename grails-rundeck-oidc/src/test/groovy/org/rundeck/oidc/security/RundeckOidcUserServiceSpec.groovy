@@ -16,7 +16,10 @@
 
 package org.rundeck.oidc.security
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
+import org.rundeck.oidc.CapturingOidcAuditPublisher
 import org.rundeck.oidc.config.OidcConfiguration
+import org.rundeck.oidc.metrics.OidcMetrics
 import org.springframework.security.core.GrantedAuthority
 import org.springframework.security.core.authority.SimpleGrantedAuthority
 import org.springframework.security.oauth2.client.oidc.userinfo.OidcUserRequest
@@ -150,6 +153,84 @@ class RundeckOidcUserServiceSpec extends Specification {
         then:
         def exception = thrown(org.springframework.security.oauth2.core.OAuth2AuthenticationException)
         exception.error.description.contains('unknown_registration')
+    }
+
+    def "role mapping denials reach audit and metrics with bounded reasons"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        SimpleMeterRegistry registry = new SimpleMeterRegistry()
+        OidcMetrics metrics = new OidcMetrics(registry, null)
+        RundeckOidcUserService userService = new RundeckOidcUserService(
+                configuration(true),
+                { OidcUserRequest ignored -> rawUser(groups) } as Function<OidcUserRequest, OidcUser>,
+                audit,
+                metrics)
+
+        when:
+        userService.loadUser(userRequest())
+
+        then:
+        thrown(org.springframework.security.oauth2.core.OAuth2AuthenticationException)
+        audit.events.size() == 1
+        audit.events[0].event == 'role_mapping_denied'
+        audit.events[0].provider == 'keycloak'
+        audit.events[0].issuer == DEFAULT_ISSUER
+        audit.events[0].subject == 'user-123'
+        audit.events[0].reason == expectedReason
+        registry.find(OidcMetrics.MAPPING_DENIED_METRIC)
+                .tags('reason', expectedReason).counter().count() == 1.0d
+
+        where:
+        groups               || expectedReason
+        'scalar-groups'      || 'invalid_groups'
+        ['/nope/team']       || 'no_mapped_role'
+    }
+
+    def "structural denials never include group material in the audit record"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        RundeckOidcUserService userService = new RundeckOidcUserService(
+                configuration(true),
+                { OidcUserRequest ignored -> rawUser((1..200).collect { "group-${it}".toString() }) } as Function<OidcUserRequest, OidcUser>,
+                audit,
+                OidcMetrics.noop())
+
+        when:
+        userService.loadUser(userRequest())
+
+        then:
+        thrown(org.springframework.security.oauth2.core.OAuth2AuthenticationException)
+        audit.events.size() == 1
+        audit.events[0].reason == 'too_many_groups'
+        !audit.events[0].values().any { it instanceof CharSequence && it.toString().contains('group-') }
+    }
+
+    def "successful mapping publishes no role mapping denial"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        RundeckOidcUserService userService = new RundeckOidcUserService(
+                configuration(true),
+                { OidcUserRequest ignored -> rawUser(['/rundeck/operators']) } as Function<OidcUserRequest, OidcUser>,
+                audit,
+                OidcMetrics.noop())
+
+        when:
+        userService.loadUser(userRequest())
+
+        then:
+        audit.events.isEmpty()
+    }
+
+    def "falls back to the standard OIDC user service when no delegate is injected"() {
+        given: 'a service without a delegate and a role requirement disabled'
+        RundeckOidcUserService userService = new RundeckOidcUserService(configuration(false))
+
+        when: 'the raw user is produced by the standard Spring user service from the id token'
+        OidcUser principal = userService.loadUser(userRequest())
+
+        then: 'the Rundeck policy still applies on top of the standard user'
+        principal.name == canonicalName(DEFAULT_ISSUER, 'user-123')
+        principal.authorities.isEmpty()
     }
 
     private RundeckOidcUserService service(final boolean requireMappedRole, final OidcUser rawUser) {

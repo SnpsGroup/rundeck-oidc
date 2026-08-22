@@ -145,6 +145,20 @@ class OidcMetricsSpec extends Specification {
         registry.find(OidcMetrics.TOKEN_EXCHANGE_LATENCY_METRIC).timer() == null
     }
 
+    def "null tag values are coerced to unknown"() {
+        when:
+        metrics.recordLogin(null, null)
+        metrics.recordLogout(null, null)
+        metrics.recordMappingDenied(null)
+        metrics.recordJwksRefresh(null)
+
+        then:
+        counter(OidcMetrics.LOGIN_METRIC, 'outcome', 'unknown', 'reason', 'unknown') == 1.0d
+        counter(OidcMetrics.LOGOUT_METRIC, 'mode', 'unknown', 'outcome', 'unknown') == 1.0d
+        counter(OidcMetrics.MAPPING_DENIED_METRIC, 'reason', 'unknown') == 1.0d
+        counter(OidcMetrics.JWKS_REFRESH_METRIC, 'outcome', 'unknown') == 1.0d
+    }
+
     private double counter(final String name, final String... tags) {
         Counter counter = registry.find(name).tags(tags).counter()
         counter == null ? 0.0d : counter.count()

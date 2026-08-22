@@ -365,11 +365,20 @@ class OidcBackChannelLogoutFilter extends OncePerRequestFilter {
                 .build()
     }
 
+    /** Asymmetric JWS algorithms probed when rebuilding the instrumented key selector. */
+    private static final List<JWSAlgorithm> PROBED_JWS_ALGORITHMS = Collections.unmodifiableList([
+            JWSAlgorithm.RS256, JWSAlgorithm.RS384, JWSAlgorithm.RS512,
+            JWSAlgorithm.ES256, JWSAlgorithm.ES384, JWSAlgorithm.ES512,
+            JWSAlgorithm.PS256, JWSAlgorithm.PS384, JWSAlgorithm.PS512,
+            JWSAlgorithm.EdDSA,
+    ])
+
     /**
      * Wraps the provider JWK source of the processor's key selector so key-set resolutions feed
-     * {@code rundeck.oidc.jwks_refresh}. The decoder is built with a single expected algorithm,
-     * so the selector shape is the single-algorithm {@link JWSVerificationKeySelector}; any
-     * other shape is left untouched rather than reconstructed.
+     * {@code rundeck.oidc.jwks_refresh}. The selector is rebuilt around the instrumented source
+     * with exactly the algorithms the original allows (probed via {@code isAllowed}, because
+     * {@code getExpectedJWSAlgorithm()} throws for selectors holding more than one algorithm);
+     * any other selector shape is left untouched rather than reconstructed.
      *
      * @param processor the JWT processor being configured
      */
@@ -383,14 +392,19 @@ class OidcBackChannelLogoutFilter extends OncePerRequestFilter {
         }
         final JWSVerificationKeySelector<SecurityContext> verificationSelector =
                 (JWSVerificationKeySelector<SecurityContext>) keySelector
-        final JWSAlgorithm expectedAlgorithm = verificationSelector.getExpectedJWSAlgorithm()
-        if (expectedAlgorithm == null) {
+        final Set<JWSAlgorithm> allowedAlgorithms = new LinkedHashSet<>()
+        for (JWSAlgorithm candidate : PROBED_JWS_ALGORITHMS) {
+            if (verificationSelector.isAllowed(candidate)) {
+                allowedAlgorithms.add(candidate)
+            }
+        }
+        if (allowedAlgorithms.isEmpty()) {
             return
         }
         final JWKSource<SecurityContext> instrumentedSource = new OidcInstrumentedJwkSource<SecurityContext>(
                 verificationSelector.getJWKSource(), metrics)
         processor.setJWSKeySelector(new JWSVerificationKeySelector<SecurityContext>(
-                expectedAlgorithm, instrumentedSource))
+                allowedAlgorithms, instrumentedSource))
     }
 
     private static boolean boundedIdentifier(final String value, final int maximumLength) {

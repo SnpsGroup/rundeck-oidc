@@ -164,4 +164,51 @@ class OidcSessionIndexSpec extends Specification {
         null        | 'oidc:alice'
         'session-1' | null
     }
+
+    def "empty OpenID Provider session ids are never indexed"() {
+        when:
+        index.register('session-1', 'oidc:alice', '', 'keycloak')
+
+        then: 'the principal dimension is indexed, the empty op-session stays out'
+        index.sessionIdsForPrincipal('oidc:alice') == ['session-1'] as Set
+        index.sessionIdsForOpSession('').isEmpty()
+
+        when: 'the entry carrying the empty op-session is removed'
+        index.remove('session-1')
+
+        then: 'the removal tolerates the missing op-session dimension'
+        index.sessionIdsForPrincipal('oidc:alice').isEmpty()
+        index.size() == 0
+
+        when: 'a non-empty op session id is registered and later removed'
+        index.register('session-2', 'oidc:bob', 'op-session-b', 'keycloak')
+        index.remove('session-2')
+
+        then: 'no stale op-session references survive'
+        index.sessionIdsForOpSession('op-session-b').isEmpty()
+        index.sessionIdsForPrincipal('oidc:bob').isEmpty()
+    }
+
+    def "removing an unknown session is a no-op"() {
+        when:
+        index.remove('never-registered')
+        index.remove(null)
+
+        then:
+        noExceptionThrown()
+        index.size() == 0
+    }
+
+    def "eviction of entries without an op session id keeps the op-session index intact"() {
+        when: 'the cap is reached with op-session-less entries first'
+        index.register('session-1', 'oidc:one', null, 'keycloak')
+        index.register('session-2', 'oidc:two', 'op-session-two', 'keycloak')
+        index.register('session-3', 'oidc:three', null, 'keycloak')
+        index.register('session-4', 'oidc:four', 'op-session-four', 'keycloak')
+
+        then: 'the oldest entry is evicted and remaining op sessions resolve'
+        index.sessionIdsForPrincipal('oidc:one').isEmpty()
+        index.sessionIdsForOpSession('op-session-two') == ['session-2'] as Set
+        index.sessionIdsForOpSession('op-session-four') == ['session-4'] as Set
+    }
 }

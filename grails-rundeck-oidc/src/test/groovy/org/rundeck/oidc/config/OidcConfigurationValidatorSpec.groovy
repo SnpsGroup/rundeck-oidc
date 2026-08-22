@@ -233,6 +233,186 @@ class OidcConfigurationValidatorSpec extends Specification {
         configuration.auditPreviousHmacKeyFile == SHARED_SECRET_FILE.toString()
     }
 
+    def "ignores a blank previous audit HMAC key"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration([
+                audit: [hmacKeyFile: SHARED_AUDIT_KEY_FILE.toString(), previousHmacKeyFile: '   ']
+        ]), false, false, true))
+
+        then:
+        noExceptionThrown()
+    }
+
+    def "rejects a null configuration"() {
+        when:
+        validator.validate(null)
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('OIDC configuration is required')
+    }
+
+    def "accepts a disabled configuration without further checks"() {
+        when:
+        validator.validate(OidcConfiguration.from([enabled: false], false, false, true))
+
+        then:
+        noExceptionThrown()
+    }
+
+    def "rejects an enabled configuration whose primary mode is not native OIDC"() {
+        when:
+        validator.validate(OidcConfiguration.from(
+                validConfiguration([primaryAuthenticationMode: mode]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('primaryAuthenticationMode=native_oidc')
+
+        where:
+        mode << ['local_realm', 'proxy_preauth', 'jaas']
+    }
+
+    def "rejects requireMappedRole without an allowed role list"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration([allowedRoles: []]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('allowedRoles must not be empty')
+    }
+
+    def "rejects production configurations without an allowed provider host list"() {
+        when:
+        validator.validate(OidcConfiguration.from(
+                validConfiguration([network: [allowedProviderHosts: []]]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('allowedProviderHosts must not be empty in production')
+    }
+
+    def "rejects unsupported client authentication methods"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration([
+                providers: [keycloak: provider([clientAuthenticationMethod: 'client_secret_post'])]
+        ]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('clientAuthenticationMethod must be client_secret_basic')
+    }
+
+    def "rejects scopes without openid"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration([
+                providers: [keycloak: provider([scopes: ['profile']])]
+        ]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('scopes must include openid')
+    }
+
+    def "rejects issuers outside the allowed provider hosts in production"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration([
+                providers: [keycloak: provider([issuerUri: 'https://evil.example.com/realms/platform'])]
+        ]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('issuerUri host is not allowed')
+    }
+
+    def "rejects role mappings with control characters, blank values or disallowed roles"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration([
+                providers: [keycloak: provider([roleMappings: roleMappings])]
+        ]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains(messageFragment)
+
+        where:
+        roleMappings                                        || messageFragment
+        ['/rundeck/operators': 'rundeck\u0000operator']     || 'must not contain control characters'
+        [''                       : 'rundeck-operator']      || 'roleMappings group'
+        ['/rundeck/operators'     : '  ']                   || 'roleMappings role'
+        ['/rundeck/operators'     : 'rundeck-superadmin']  || "role 'rundeck-superadmin' is not allowed"
+    }
+
+    def "rejects providers without an issuer URI"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration([
+                providers: [keycloak: provider([issuerUri: null])]
+        ]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('issuerUri must be an absolute URI')
+    }
+
+    def "compares post-logout origins including explicit ports outside production HTTPS"() {
+        when: 'a non-production configuration compares origins on plain HTTP'
+        validator.validate(nonProductionConfiguration(postLogoutRedirectUri))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('canonicalBaseUrl origin')
+
+        where:
+        postLogoutRedirectUri << [
+                'http://ops.snpsgroup.com:8080/loggedout',
+                'http://other.snpsgroup.com/loggedout',
+        ]
+    }
+
+    def "accepts a same-origin post-logout redirect on plain HTTP outside production"() {
+        when:
+        validator.validate(nonProductionConfiguration('http://ops.snpsgroup.com/user/loggedout'))
+
+        then:
+        noExceptionThrown()
+    }
+
+    private OidcConfiguration nonProductionConfiguration(final String postLogoutRedirectUri) {
+        OidcConfiguration.from([
+                enabled: true,
+                primaryAuthenticationMode: 'native_oidc',
+                canonicalBaseUrl: 'http://ops.snpsgroup.com',
+                allowedRoles: ['rundeck-operator'],
+                audit: [hmacKeyFile: SHARED_AUDIT_KEY_FILE.toString()],
+                network: [allowedProviderHosts: ['auth.snpsgroup.com']],
+                logout: [postLogoutRedirectUri: postLogoutRedirectUri],
+                providers: [keycloak: provider([issuerUri: 'http://auth.snpsgroup.com/realms/platform'])],
+        ], false, false, false)
+    }
+
+    def "validates ranges for values on the boundary"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration(boundaryOverrides), false, false, true))
+
+        then:
+        noExceptionThrown()
+
+        where:
+        boundaryOverrides << [
+                [allowedClockSkewSeconds: 0],
+                [allowedClockSkewSeconds: 300],
+                [authorizationRequestTtlSeconds: 1],
+                [authorizationRequestTtlSeconds: 600],
+                [maximumOutstandingAuthorizationRequests: 16],
+                [maximumAuthenticationAgeSeconds: 86400],
+                [maxGroups: 256],
+                [maxGroupLength: 512],
+                [session: [maximumSessions: 16, idleTimeoutMinutes: 480, absoluteTimeoutHours: 24]],
+                [logout: [replayCacheTtlSeconds: 3600, replayCacheMaximumEntries: 1000000,
+                          maximumLogoutTokenAgeSeconds: 3600]],
+        ]
+    }
+
     @Requires({ !System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('windows') })
     def "rejects a symbolic link client secret file"() {
         given:

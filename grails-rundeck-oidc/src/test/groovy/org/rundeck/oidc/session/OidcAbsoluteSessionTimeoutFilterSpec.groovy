@@ -17,6 +17,7 @@
 package org.rundeck.oidc.session
 
 import jakarta.servlet.FilterChain
+import org.rundeck.oidc.CapturingOidcAuditPublisher
 import org.rundeck.oidc.OidcTestConfigurations
 import org.rundeck.oidc.config.OidcConfiguration
 import org.springframework.mock.web.MockHttpServletRequest
@@ -119,6 +120,40 @@ class OidcAbsoluteSessionTimeoutFilterSpec extends Specification {
         then:
         noExceptionThrown()
         1 * chain.doFilter(_, _)
+    }
+
+    def "publishes a session expired audit event with the protected session identifier"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        OidcAbsoluteSessionTimeoutFilter observableFilter =
+                new OidcAbsoluteSessionTimeoutFilter(configuration, sessionIndex, clock, audit)
+        MockHttpSession session = oidcSession(now.minus(Duration.ofHours(9)).toEpochMilli())
+        MockHttpServletRequest request = requestWithSession(session)
+        sessionIndex.register(session.id, 'oidc:alice', null, 'keycloak')
+
+        when:
+        observableFilter.doFilter(request, new MockHttpServletResponse(), chain)
+
+        then:
+        session.invalid
+        audit.events.size() == 1
+        audit.events[0].event == 'session_expired'
+        audit.events[0].session == session.id
+    }
+
+    def "does not publish session expired when the session is inside its lifetime"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        OidcAbsoluteSessionTimeoutFilter observableFilter =
+                new OidcAbsoluteSessionTimeoutFilter(configuration, sessionIndex, clock, audit)
+        MockHttpSession session = oidcSession(now.minus(Duration.ofHours(1)).toEpochMilli())
+        MockHttpServletRequest request = requestWithSession(session)
+
+        when:
+        observableFilter.doFilter(request, new MockHttpServletResponse(), chain)
+
+        then:
+        audit.events.isEmpty()
     }
 
     private MockHttpSession oidcSession(final long startedAtMillis) {

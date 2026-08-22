@@ -250,6 +250,73 @@ class OidcAuditPublisherSpec extends Specification {
         !publisher.verifyProtected('session', 'session-1', 'anything')
     }
 
+    def "the no-op publisher also discards mapping, logout and backchannel events"() {
+        given:
+        OidcAuditPublisher publisher = OidcAuditPublisher.noop()
+
+        when:
+        publisher.roleMappingDenied('keycloak', ISSUER, 'user-123', 'no_mapped_role')
+        publisher.localLogout('admin')
+        publisher.rpLogout('keycloak', ISSUER, 'user-123', 'session-9')
+        publisher.backChannelLogout('keycloak', ISSUER, 'user-123', 'accepted', null)
+        publisher.backChannelLogout('keycloak', null, null, 'rejected', 'invalid_token')
+
+        then:
+        noExceptionThrown()
+        publisher.protectPrincipal('admin') == null
+    }
+
+    def "login success omits the roles field when no roles are mapped"() {
+        given:
+        CapturingAuditPublisher publisher = new CapturingAuditPublisher(configuration(), resolver, CLOCK)
+
+        when:
+        publisher.loginSucceeded('keycloak', ISSUER, 'user-123', roles, 'session-1')
+
+        then:
+        !publisher.emitted[0].containsKey('roles')
+
+        where:
+        roles << [null, []]
+    }
+
+    def "verify rejects null or empty MAC material"() {
+        given:
+        OidcAuditPublisher publisher = new OidcAuditPublisher(configuration(), resolver, CLOCK)
+        String validMac = publisher.protectSession('session-1')
+
+        expect:
+        !publisher.verifyProtected('session', 'session-1', null)
+        !publisher.verifyProtected('session', 'session-1', '')
+        !publisher.verifyProtected('session', '', validMac)
+        publisher.verifyProtected('session', 'session-1', validMac)
+    }
+
+    def "subjects without an issuer still produce a stable MAC"() {
+        given:
+        OidcAuditPublisher publisher = new OidcAuditPublisher(configuration(), resolver, CLOCK)
+
+        expect:
+        publisher.protectSubject(null, 'user-123') == publisher.protectSubject(null, 'user-123')
+        publisher.protectSubject(null, 'user-123') != publisher.protectSubject(ISSUER, 'user-123')
+    }
+
+    def "events without correlation identifiers omit the field entirely"() {
+        given:
+        CapturingAuditPublisher publisher = new CapturingAuditPublisher(configuration(), resolver, CLOCK)
+
+        when:
+        publisher.sessionExpired('session-1')
+        publisher.localLogout('admin')
+
+        then:
+        publisher.emitted.every { !it.containsKey('correlation') }
+        publisher.emitted*.get('event') == [
+                OidcAuditPublisher.EVENT_SESSION_EXPIRED,
+                OidcAuditPublisher.EVENT_LOCAL_LOGOUT,
+        ]
+    }
+
     private static Path temporaryDirectory() {
         Files.createTempDirectory('oidc-audit-spec')
     }

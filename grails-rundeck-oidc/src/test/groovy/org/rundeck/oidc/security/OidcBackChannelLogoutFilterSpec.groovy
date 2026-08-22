@@ -26,9 +26,12 @@ import com.nimbusds.jose.jwk.gen.RSAKeyGenerator
 import com.nimbusds.jwt.JWTClaimsSet
 import com.nimbusds.jwt.SignedJWT
 import com.sun.net.httpserver.HttpServer
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import jakarta.servlet.FilterChain
+import org.rundeck.oidc.CapturingOidcAuditPublisher
 import org.rundeck.oidc.OidcTestConfigurations
 import org.rundeck.oidc.config.OidcConfiguration
+import org.rundeck.oidc.metrics.OidcMetrics
 import org.rundeck.oidc.session.OidcLogoutReplayCache
 import org.rundeck.oidc.session.OidcSessionIndex
 import org.springframework.mock.web.MockHttpServletRequest
@@ -344,9 +347,152 @@ class OidcBackChannelLogoutFilterSpec extends Specification {
         server?.stop(0)
     }
 
+    def "publishes audit and metrics for accepted and rejected logout tokens"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        SimpleMeterRegistry registry = new SimpleMeterRegistry()
+        OidcMetrics metrics = new OidcMetrics(registry, sessionIndex)
+        OidcBackChannelLogoutFilter filter = new OidcBackChannelLogoutFilter(
+                configuration,
+                registrations('https://auth.snpsgroup.com/jwks'),
+                sessionIndex,
+                replayCache,
+                sessionRegistry,
+                clock,
+                { ClientRegistration registration -> publicKeyDecoder() } as Function<ClientRegistration, JwtDecoder>,
+                audit,
+                metrics)
+        sessionIndex.register('session-1', canonicalPrincipal(), 'op-session-9', 'keycloak')
+        sessionRegistry.registerNewSession('session-1', 'oidc:principal')
+
+        when: 'a valid token is accepted'
+        MockHttpServletResponse accepted = post(filter, '/oidc/backchannel-logout/keycloak',
+                logoutToken([jti: 'jti-audit-1', subject: 'user-123', sid: 'op-session-9']))
+
+        then:
+        accepted.status == 200
+        audit.events.size() == 1
+        audit.events[0].event == 'backchannel_logout'
+        audit.events[0].provider == 'keycloak'
+        audit.events[0].issuer == ISSUER
+        audit.events[0].subject == 'user-123'
+        audit.events[0].outcome == 'accepted'
+        audit.events[0].reason == null
+        registry.find(OidcMetrics.LOGOUT_METRIC)
+                .tags('mode', 'backchannel', 'outcome', 'success').counter().count() == 1.0d
+
+        when: 'a replayed token is rejected'
+        MockHttpServletResponse replayed = post(filter, '/oidc/backchannel-logout/keycloak',
+                logoutToken([jti: 'jti-audit-1', subject: 'user-123', sid: 'op-session-9']))
+
+        then:
+        replayed.status == 400
+        audit.events.size() == 2
+        audit.events[1].outcome == 'rejected'
+        audit.events[1].reason == 'replayed_token'
+        registry.find(OidcMetrics.LOGOUT_METRIC)
+                .tags('mode', 'backchannel', 'outcome', 'rejected').counter().count() == 1.0d
+
+        when: 'a token with a wrong audience is rejected'
+        MockHttpServletResponse badAudience = post(filter, '/oidc/backchannel-logout/keycloak',
+                logoutToken([jti: 'jti-audit-2', audience: 'other-client']))
+
+        then:
+        badAudience.status == 400
+        audit.events.size() == 3
+        audit.events[2].outcome == 'rejected'
+        audit.events[2].reason == 'invalid_audience'
+
+        when: 'a request without a token is rejected'
+        MockHttpServletResponse missing = post(filter, '/oidc/backchannel-logout/keycloak', null)
+
+        then:
+        missing.status == 400
+        audit.events.size() == 4
+        audit.events[3].outcome == 'rejected'
+        audit.events[3].reason == 'missing_token'
+        audit.events[3].subject == null
+    }
+
+    def "instruments the JWK source of the default decoder when metrics are enabled"() {
+        given: 'a live JWKS endpoint and a filter with real metrics and no injected factory'
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        SimpleMeterRegistry registry = new SimpleMeterRegistry()
+        OidcMetrics metrics = new OidcMetrics(registry, sessionIndex)
+        HttpServer server = HttpServer.create(new InetSocketAddress('127.0.0.1', 0), 0)
+        server.createContext('/jwks') { exchange ->
+            byte[] body = new JWKSet(signingKey.toPublicJWK()).toString(false).getBytes('UTF-8')
+            exchange.responseHeaders.add('Content-Type', 'application/json')
+            exchange.sendResponseHeaders(200, body.length)
+            exchange.responseBody.write(body)
+            exchange.close()
+        }
+        server.start()
+        String jwksUri = "http://127.0.0.1:${server.address.port}/jwks"
+        OidcBackChannelLogoutFilter filter = new OidcBackChannelLogoutFilter(
+                configuration, registrations(jwksUri), sessionIndex, replayCache, sessionRegistry,
+                clock, null, audit, metrics)
+        sessionIndex.register('session-1', canonicalPrincipal(), 'op-session-9', 'keycloak')
+        sessionRegistry.registerNewSession('session-1', 'oidc:principal')
+
+        when:
+        MockHttpServletResponse response = post(filter, '/oidc/backchannel-logout/keycloak',
+                logoutToken([jti: 'jti-instrumented', sid: 'op-session-9'], signingKey, new JOSEObjectType('logout+jwt')))
+
+        then: 'the token verifies through the instrumented key source'
+        response.status == 200
+        sessionRegistry.getSessionInformation('session-1').expired
+        registry.find(OidcMetrics.JWKS_REFRESH_METRIC)
+                .tags('outcome', 'success').counter().count() >= 1.0d
+
+        cleanup:
+        server?.stop(0)
+    }
+
+    def "removes indexed sessions that are unknown to the shared session registry"() {
+        given: 'a session present only in the OIDC index, not in the shared registry'
+        OidcBackChannelLogoutFilter filter = filterWithPublicKeyDecoder(signingKey)
+        sessionIndex.register('session-orphan', canonicalPrincipal(), null, 'keycloak')
+
+        when:
+        MockHttpServletResponse response = post(filter, '/oidc/backchannel-logout/keycloak',
+                logoutToken([jti: 'jti-orphan', subject: 'user-123']))
+
+        then: 'the token is accepted and the orphaned index entry is cleaned up'
+        response.status == 200
+        sessionIndex.sessionIdsForPrincipal(canonicalPrincipal()).isEmpty()
+    }
+
+    def "passes requests through when servlet path metadata is absent"() {
+        given:
+        OidcBackChannelLogoutFilter filter = filterWithPublicKeyDecoder(signingKey)
+        jakarta.servlet.http.HttpServletRequest rawRequest = Mock(jakarta.servlet.http.HttpServletRequest)
+        rawRequest.getServletPath() >> null
+        rawRequest.getPathInfo() >> null
+        MockHttpServletResponse response = new MockHttpServletResponse()
+
+        when:
+        filter.doFilter(rawRequest, response, chain)
+
+        then: 'the request is delegated untouched'
+        1 * chain.doFilter(rawRequest, response)
+    }
+
     // ------------------------------------------------------------------
     // helpers
     // ------------------------------------------------------------------
+
+    private JwtDecoder publicKeyDecoder() {
+        final com.nimbusds.jose.proc.DefaultJOSEObjectTypeVerifier<com.nimbusds.jose.proc.SecurityContext> typeVerifier =
+                new com.nimbusds.jose.proc.DefaultJOSEObjectTypeVerifier<com.nimbusds.jose.proc.SecurityContext>(
+                        null, com.nimbusds.jose.JOSEObjectType.JWT, new JOSEObjectType('logout+jwt'))
+        NimbusJwtDecoder.withPublicKey(signingKey.toRSAPublicKey())
+                .jwtProcessorCustomizer(
+                        { com.nimbusds.jwt.proc.ConfigurableJWTProcessor<com.nimbusds.jose.proc.SecurityContext> processor ->
+                            processor.setJWSTypeVerifier(typeVerifier)
+                        } as java.util.function.Consumer)
+                .build()
+    }
 
     private MockHttpServletResponse post(
             final OidcBackChannelLogoutFilter filter,

@@ -66,6 +66,154 @@ class OidcClientRegistrationFactorySpec extends Specification {
         exception.message.contains('not allowed')
     }
 
+    def "returns no registrations for null or disabled configuration"() {
+        given:
+        OidcClientRegistrationFactory factory = factory(discoveredRegistration('https://auth.snpsgroup.com/realms/platform'))
+        OidcConfiguration disabled = OidcConfiguration.from([enabled: false], false, false, true)
+
+        expect:
+        factory.createRegistrations(null).isEmpty()
+        factory.createRegistrations(disabled).isEmpty()
+    }
+
+    def "rejects discovery that produces no registration"() {
+        given:
+        Function<String, ClientRegistration.Builder> discovery = { String ignored -> null } as Function<String, ClientRegistration.Builder>
+        OidcClientRegistrationFactory factory = new OidcClientRegistrationFactory(new OidcClientSecretResolver(), discovery)
+
+        when:
+        factory.createRegistrations(configuration())
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('discovery did not produce a registration')
+    }
+
+    def "rejects non-HTTPS discovered endpoints"() {
+        given:
+        OidcClientRegistrationFactory factory = factory(
+                discoveredRegistration('http://auth.snpsgroup.com/realms/platform'))
+
+        when:
+        factory.createRegistrations(configuration())
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('must use HTTPS')
+    }
+
+    def "rejects discovered endpoints on hosts outside the allow-list"() {
+        given: 'the issuer stays allowed but one discovered endpoint host is not'
+        ClientRegistration registration = discoveredRegistration('https://auth.snpsgroup.com/realms/platform')
+        OidcClientRegistrationFactory factory = factoryWithEndpoints(
+                registration,
+                overrides,
+                [:])
+
+        when:
+        factory.createRegistrations(configuration())
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('not allowed')
+
+        where:
+        overrides << [
+                [authorizationUri: 'https://evil.example/authorize'],
+                [tokenUri: 'https://evil.example/token'],
+                [jwkSetUri: 'https://evil.example/jwks'],
+                [userInfoUri: 'https://evil.example/userinfo'],
+        ]
+    }
+
+    def "rejects malformed discovered endpoint URIs"() {
+        given:
+        ClientRegistration registration = discoveredRegistration('https://auth.snpsgroup.com/realms/platform')
+        OidcClientRegistrationFactory factory = factoryWithEndpoints(
+                registration,
+                [tokenUri: 'https://broken host/token'],
+                [:])
+
+        when:
+        factory.createRegistrations(configuration())
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('endpoint is invalid')
+    }
+
+    def "validates the discovered end-session endpoint when present"() {
+        given:
+        ClientRegistration registration = discoveredRegistration('https://auth.snpsgroup.com/realms/platform')
+        OidcClientRegistrationFactory factory = factoryWithEndpoints(
+                registration,
+                [:],
+                [end_session_endpoint: endSessionEndpoint])
+
+        when:
+        factory.createRegistrations(configuration())
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains(messageFragment)
+
+        where:
+        endSessionEndpoint                        || messageFragment
+        'https://evil.example/logout'              || 'not allowed'
+        'http://auth.snpsgroup.com/logout'         || 'must use HTTPS'
+    }
+
+    def "accepts an allowed end-session endpoint and tolerates absent optional endpoints"() {
+        given:
+        ClientRegistration registration = discoveredRegistration('https://auth.snpsgroup.com/realms/platform')
+        OidcClientRegistrationFactory factory = factoryWithEndpoints(
+                registration,
+                [userInfoUri: null],
+                [end_session_endpoint: 'https://auth.snpsgroup.com/logout'])
+
+        when:
+        Map<String, ClientRegistration> registrations = factory.createRegistrations(configuration())
+
+        then:
+        registrations.keySet() == ['keycloak'] as Set
+        registrations.keycloak.providerDetails.configurationMetadata.get('end_session_endpoint') ==
+                'https://auth.snpsgroup.com/logout'
+    }
+
+    private OidcClientRegistrationFactory factoryWithEndpoints(
+            final ClientRegistration discoveredRegistration,
+            final Map<String, String> endpointOverrides,
+            final Map<String, Object> metadata
+    ) {
+        Function<String, ClientRegistration.Builder> discovery = { String ignored ->
+            ClientRegistration.Builder builder = ClientRegistration.withRegistrationId(discoveredRegistration.registrationId)
+                    .clientId(discoveredRegistration.clientId)
+                    .clientSecret(discoveredRegistration.clientSecret)
+                    .clientAuthenticationMethod(discoveredRegistration.clientAuthenticationMethod)
+                    .authorizationGrantType(discoveredRegistration.authorizationGrantType)
+                    .redirectUri(discoveredRegistration.redirectUri)
+                    .scope(discoveredRegistration.scopes)
+                    .authorizationUri((String) endpointOverrides.getOrDefault(
+                            'authorizationUri', discoveredRegistration.providerDetails.authorizationUri))
+                    .tokenUri((String) endpointOverrides.getOrDefault(
+                            'tokenUri', discoveredRegistration.providerDetails.tokenUri))
+                    .jwkSetUri((String) endpointOverrides.getOrDefault(
+                            'jwkSetUri', discoveredRegistration.providerDetails.jwkSetUri))
+                    .userNameAttributeName('sub')
+            final String userInfoUri = endpointOverrides.containsKey('userInfoUri')
+                    ? (String) endpointOverrides.get('userInfoUri')
+                    : discoveredRegistration.providerDetails.userInfoEndpoint.uri
+            if (userInfoUri != null) {
+                builder.userInfoUri(userInfoUri)
+            }
+            if (!metadata.isEmpty()) {
+                builder.providerConfigurationMetadata(metadata)
+            }
+            builder
+        } as Function<String, ClientRegistration.Builder>
+        new OidcClientRegistrationFactory(new OidcClientSecretResolver(), discovery)
+    }
+
     private OidcClientRegistrationFactory factory(final ClientRegistration discoveredRegistration) {
         Function<String, ClientRegistration.Builder> discovery = { String ignored ->
             ClientRegistration.withRegistrationId(discoveredRegistration.registrationId)

@@ -17,13 +17,17 @@
 package org.rundeck.oidc.security
 
 import jakarta.servlet.http.HttpServletRequest
+import org.rundeck.oidc.CapturingOidcAuditPublisher
 import org.rundeck.oidc.config.OidcConfiguration
 import org.springframework.security.oauth2.client.registration.ClientRegistration
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestCustomizers
 import org.springframework.security.oauth2.core.AuthorizationGrantType
 import org.springframework.security.oauth2.core.ClientAuthenticationMethod
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest
 import spock.lang.Specification
+
+import java.security.SecureRandom
 
 class RundeckOidcAuthorizationRequestResolverSpec extends Specification {
     private final Map<String, ClientRegistration> registrations = new LinkedHashMap<>()
@@ -184,6 +188,114 @@ class RundeckOidcAuthorizationRequestResolverSpec extends Specification {
 
         then:
         authorizationRequest.redirectUri == 'https://ops.snpsgroup.com/login/oauth2/code/keycloak'
+    }
+
+    def "publishes a login started audit event when the authorization request is issued"() {
+        given:
+        registrations.put('keycloak', registration(['openid']))
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        RundeckOidcAuthorizationRequestResolver resolver = new RundeckOidcAuthorizationRequestResolver(
+                registrationRepository,
+                configuration(28800, []),
+                new SecureRandom(),
+                OAuth2AuthorizationRequestCustomizers.withPkce(),
+                audit)
+
+        when:
+        OAuth2AuthorizationRequest authorizationRequest = resolver.resolve(request('/oauth2/authorization/keycloak', ''))
+
+        then: 'exactly one bounded login_started event is recorded for the provider'
+        authorizationRequest != null
+        audit.events.size() == 1
+        audit.events[0].event == 'login_started'
+        audit.events[0].provider == 'keycloak'
+        ((String) audit.events[0].correlation) ==~ /[A-Za-z0-9-]{8,64}/
+    }
+
+    def "does not publish login started for unknown registrations"() {
+        given:
+        registrations.put('keycloak', registration(['openid']))
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        RundeckOidcAuthorizationRequestResolver resolver = new RundeckOidcAuthorizationRequestResolver(
+                registrationRepository,
+                configuration(28800, []),
+                new SecureRandom(),
+                OAuth2AuthorizationRequestCustomizers.withPkce(),
+                audit)
+
+        when:
+        OAuth2AuthorizationRequest authorizationRequest = resolver.resolve(request('/oauth2/authorization/evil', ''))
+
+        then:
+        authorizationRequest == null
+        audit.events.isEmpty()
+    }
+
+    def "resolves a registration absent from the provider configuration without acr parameters"() {
+        given: 'a registration known to the repository but not present in the OIDC configuration'
+        registrations.put('unconfigured', ClientRegistration.withRegistrationId('unconfigured')
+                .clientId('rundeck-ops')
+                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
+                .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                .redirectUri('{baseUrl}/login/oauth2/code/{registrationId}')
+                .scope('openid')
+                .authorizationUri('https://auth.snpsgroup.com/authorize')
+                .tokenUri('https://auth.snpsgroup.com/token')
+                .jwkSetUri('https://auth.snpsgroup.com/jwks')
+                .build())
+        RundeckOidcAuthorizationRequestResolver resolver =
+                new RundeckOidcAuthorizationRequestResolver(registrationRepository, configuration(28800, ['urn:one']))
+
+        when:
+        OAuth2AuthorizationRequest authorizationRequest = resolver.resolve(request('/oauth2/authorization/unconfigured', ''))
+
+        then: 'the request is still issued; provider-specific parameters stay absent'
+        authorizationRequest != null
+        !authorizationRequest.additionalParameters.containsKey('acr_values')
+        authorizationRequest.additionalParameters['max_age'] == 28800
+    }
+
+    def "resolve tolerates null inputs"() {
+        given:
+        registrations.put('keycloak', registration(['openid']))
+        RundeckOidcAuthorizationRequestResolver resolver =
+                new RundeckOidcAuthorizationRequestResolver(registrationRepository, configuration(28800, []))
+
+        expect:
+        resolver.resolve(null) == null
+        resolver.resolve(null, 'keycloak') == null
+        resolver.resolve(request('/oauth2/authorization/keycloak', ''), null) == null
+        resolver.resolve(request('/oauth2/authorization/keycloak', ''), '') == null
+    }
+
+    def "resolves registration id from servlet path plus path info"() {
+        given:
+        registrations.put('keycloak', registration(['openid']))
+        RundeckOidcAuthorizationRequestResolver resolver =
+                new RundeckOidcAuthorizationRequestResolver(registrationRepository, configuration(28800, []))
+        HttpServletRequest request = Mock()
+        request.getRequestURI() >> '/ctx/oauth2/authorization/keycloak'
+        request.getContextPath() >> '/ctx'
+
+        when:
+        OAuth2AuthorizationRequest authorizationRequest = resolver.resolve(request)
+
+        then:
+        authorizationRequest != null
+        authorizationRequest.redirectUri == 'https://ops.snpsgroup.com/login/oauth2/code/keycloak'
+    }
+
+    def "a request URI without a registration segment resolves to nothing"() {
+        given:
+        registrations.put('keycloak', registration(['openid']))
+        RundeckOidcAuthorizationRequestResolver resolver =
+                new RundeckOidcAuthorizationRequestResolver(registrationRepository, configuration(28800, []))
+        HttpServletRequest request = Mock()
+        request.getRequestURI() >> null
+        request.getContextPath() >> ''
+
+        expect:
+        resolver.resolve(request) == null
     }
 
     private HttpServletRequest request(final String requestUri, final String contextPath) {

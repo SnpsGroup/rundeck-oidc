@@ -17,8 +17,11 @@
 package org.rundeck.oidc.security
 
 import jakarta.servlet.http.HttpServletResponse
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
+import org.rundeck.oidc.CapturingOidcAuditPublisher
 import org.rundeck.oidc.OidcTestConfigurations
 import org.rundeck.oidc.config.OidcConfiguration
+import org.rundeck.oidc.metrics.OidcMetrics
 import org.rundeck.oidc.session.OidcAbsoluteSessionTimeoutFilter
 import org.rundeck.oidc.session.OidcSessionIndex
 import org.springframework.mock.web.MockHttpServletRequest
@@ -30,6 +33,7 @@ import org.springframework.security.oauth2.client.authentication.OAuth2Authentic
 import org.springframework.security.oauth2.core.oidc.OidcIdToken
 import org.springframework.security.oauth2.core.oidc.user.DefaultOidcUser
 import org.springframework.security.oauth2.core.oidc.user.OidcUser
+import org.springframework.security.oauth2.core.user.DefaultOAuth2User
 import spock.lang.Specification
 import spock.lang.Subject
 
@@ -125,6 +129,94 @@ class OidcAuthenticationSuccessHandlerSpec extends Specification {
         then:
         noExceptionThrown()
         sessionIndex.size() == 0
+    }
+
+    def "publishes login success audit and metrics once the hardened session exists"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        SimpleMeterRegistry registry = new SimpleMeterRegistry()
+        OidcMetrics metrics = new OidcMetrics(registry, sessionIndex)
+        OidcAuthenticationSuccessHandler observableHandler = new OidcAuthenticationSuccessHandler(
+                configuration, sessionIndex, clock, audit, metrics)
+        observableHandler.defaultTargetUrl = '/'
+        MockHttpServletRequest request = requestWithSession()
+        OAuth2AuthenticationToken authentication = oidcAuthentication('oidc:alice', 'op-session-42')
+
+        when:
+        observableHandler.onAuthenticationSuccess(request, new MockHttpServletResponse(), authentication)
+
+        then: 'the audit event carries provider, identity, mapped roles and the hardened session id'
+        audit.events.size() == 1
+        audit.events[0].event == 'login_succeeded'
+        audit.events[0].provider == 'keycloak'
+        audit.events[0].issuer == 'https://auth.snpsgroup.com/realms/platform'
+        audit.events[0].subject == 'user-123'
+        audit.events[0].roles == ['rundeck-operator']
+        audit.events[0].session == request.getSession(false).id
+
+        and: 'the login counter records the success outcome'
+        registry.find(OidcMetrics.LOGIN_METRIC)
+                .tags('outcome', 'success', 'reason', 'none').counter().count() == 1.0d
+    }
+
+    def "does not publish login success audit for non-OIDC authentications"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        OidcAuthenticationSuccessHandler observableHandler = new OidcAuthenticationSuccessHandler(
+                configuration, sessionIndex, clock, audit, OidcMetrics.noop())
+        observableHandler.defaultTargetUrl = '/'
+        MockHttpServletRequest request = requestWithSession()
+        def authentication = new UsernamePasswordAuthenticationToken(
+                'local-user', null, [new SimpleGrantedAuthority('rundeck-operator')])
+
+        when:
+        observableHandler.onAuthenticationSuccess(request, new MockHttpServletResponse(), authentication)
+
+        then:
+        audit.events.isEmpty()
+    }
+
+    def "does not publish login success audit when the session is missing"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        OidcAuthenticationSuccessHandler observableHandler = new OidcAuthenticationSuccessHandler(
+                configuration, sessionIndex, clock, audit, OidcMetrics.noop())
+        observableHandler.defaultTargetUrl = '/'
+        MockHttpServletRequest request = new MockHttpServletRequest()
+        request.method = 'GET'
+        request.requestURI = '/'
+        OAuth2AuthenticationToken authentication = oidcAuthentication('oidc:alice', null)
+
+        when:
+        observableHandler.onAuthenticationSuccess(request, new MockHttpServletResponse(), authentication)
+
+        then:
+        audit.events.isEmpty()
+    }
+
+    def "audits login success without identity claims when the principal is not an OidcUser"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        OidcAuthenticationSuccessHandler observableHandler = new OidcAuthenticationSuccessHandler(
+                configuration, sessionIndex, clock, audit, OidcMetrics.noop())
+        observableHandler.defaultTargetUrl = '/'
+        MockHttpServletRequest request = requestWithSession()
+        def plainPrincipal = new DefaultOAuth2User(
+                [new SimpleGrantedAuthority('rundeck-operator')],
+                [username: 'opaque'],
+                'username')
+        OAuth2AuthenticationToken authentication = new OAuth2AuthenticationToken(
+                plainPrincipal, [new SimpleGrantedAuthority('rundeck-operator')], 'keycloak')
+
+        when:
+        observableHandler.onAuthenticationSuccess(request, new MockHttpServletResponse(), authentication)
+
+        then: 'the session is hardened and audited, but identity fields stay absent'
+        audit.events.size() == 1
+        audit.events[0].event == 'login_succeeded'
+        audit.events[0].issuer == null
+        audit.events[0].subject == null
+        sessionIndex.size() == 1
     }
 
     private static MockHttpServletRequest requestWithSession() {

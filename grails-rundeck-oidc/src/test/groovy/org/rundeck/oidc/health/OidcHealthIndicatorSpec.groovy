@@ -16,6 +16,7 @@
 
 package org.rundeck.oidc.health
 
+import com.sun.net.httpserver.HttpServer
 import org.rundeck.oidc.OidcTestConfigurations
 import org.rundeck.oidc.config.OidcConfiguration
 import org.springframework.boot.actuate.health.Health
@@ -28,6 +29,7 @@ import org.springframework.security.oauth2.core.ClientAuthenticationMethod
 import spock.lang.Specification
 import spock.lang.Subject
 
+import java.nio.charset.StandardCharsets
 import java.time.Clock
 import java.time.Instant
 import java.time.ZoneId
@@ -137,6 +139,155 @@ class OidcHealthIndicatorSpec extends Specification {
         expect:
         !OidcHealthIndicator.defaultProbe('http://127.0.0.1:9/jwks')
         !OidcHealthIndicator.defaultProbe('not a uri')
+    }
+
+    def "the default probe reaches a live JWKS endpoint"() {
+        given:
+        HttpServer server = serve(200, '{"keys":[]}', 'application/json')
+
+        expect:
+        OidcHealthIndicator.defaultProbe("http://127.0.0.1:${server.address.port}/jwks")
+
+        cleanup:
+        server?.stop(0)
+    }
+
+    def "the default probe drains large responses boundedly"() {
+        given: 'a body well beyond the bounded read window'
+        String largeBody = '{"keys":["' + ('x' * 4096) + '"]}'
+        HttpServer server = serve(200, largeBody, 'application/json')
+
+        expect: 'the probe still answers reachable without reading the whole body'
+        OidcHealthIndicator.defaultProbe("http://127.0.0.1:${server.address.port}/jwks")
+
+        cleanup:
+        server?.stop(0)
+    }
+
+    def "the default probe drains large error bodies boundedly"() {
+        given: 'an error response with a body beyond the bounded read window'
+        String largeErrorBody = 'unavailable: ' + ('e' * 4096)
+        HttpServer server = serve(500, largeErrorBody, 'text/plain')
+
+        expect: 'the probe fails closed and still bounds the error-body read'
+        !OidcHealthIndicator.defaultProbe("http://127.0.0.1:${server.address.port}/jwks")
+
+        cleanup:
+        server?.stop(0)
+    }
+
+    def "the default probe treats error statuses as unreachable and drains error bodies"() {
+        given:
+        HttpServer server = serve(status, body, 'text/plain')
+
+        expect:
+        !OidcHealthIndicator.defaultProbe("http://127.0.0.1:${server.address.port}/jwks")
+
+        cleanup:
+        server?.stop(0)
+
+        where:
+        status | body
+        404    | 'not found'
+        500    | 'internal error body'
+        503    | ''
+    }
+
+    def "the default probe counts redirects below the failure threshold"() {
+        given:
+        HttpServer server = serve(302, '', 'text/plain')
+
+        expect: 'redirects are not followed but also not treated as outages'
+        OidcHealthIndicator.defaultProbe("http://127.0.0.1:${server.address.port}/jwks")
+
+        cleanup:
+        server?.stop(0)
+    }
+
+    def "a provider without JWKS metadata is reported down"() {
+        given: 'a registration that carries no JWKS URI'
+        ClientRegistration registration = ClientRegistration.withRegistrationId('keycloak')
+                .clientId('rundeck-ops')
+                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
+                .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                .redirectUri('{baseUrl}/login/oauth2/code/keycloak')
+                .scope('openid')
+                .authorizationUri('https://auth.snpsgroup.com/authorize')
+                .tokenUri('https://auth.snpsgroup.com/token')
+                .userNameAttributeName('sub')
+                .build()
+        OidcHealthIndicator indicator = new OidcHealthIndicator(
+                configuration,
+                new InMemoryClientRegistrationRepository(registration),
+                { String url -> true } as Function<String, Boolean>,
+                clock,
+                OidcHealthIndicator.DEFAULT_CACHE_TTL_MILLIS
+        )
+
+        when:
+        Health health = indicator.health()
+
+        then:
+        health.status == OidcHealthIndicator.DEGRADED
+        health.details.get('providers') == [keycloak: 'down']
+    }
+
+    def "a provider with a blank JWKS URI is reported down"() {
+        given: 'a registration whose JWKS URI is only whitespace'
+        ClientRegistration registration = ClientRegistration.withRegistrationId('keycloak')
+                .clientId('rundeck-ops')
+                .clientAuthenticationMethod(ClientAuthenticationMethod.CLIENT_SECRET_BASIC)
+                .authorizationGrantType(AuthorizationGrantType.AUTHORIZATION_CODE)
+                .redirectUri('{baseUrl}/login/oauth2/code/keycloak')
+                .scope('openid')
+                .authorizationUri('https://auth.snpsgroup.com/authorize')
+                .tokenUri('https://auth.snpsgroup.com/token')
+                .jwkSetUri('   ')
+                .userNameAttributeName('sub')
+                .build()
+        OidcHealthIndicator indicator = new OidcHealthIndicator(
+                configuration,
+                new InMemoryClientRegistrationRepository(registration),
+                { String url -> true } as Function<String, Boolean>,
+                clock,
+                OidcHealthIndicator.DEFAULT_CACHE_TTL_MILLIS
+        )
+
+        when:
+        Health health = indicator.health()
+
+        then:
+        health.status == OidcHealthIndicator.DEGRADED
+        health.details.get('providers') == [keycloak: 'down']
+    }
+
+    def "rejects a negative probe cache TTL"() {
+        when:
+        new OidcHealthIndicator(
+                configuration,
+                registrations(JWKS_URI),
+                { String url -> true } as Function<String, Boolean>,
+                clock,
+                -1L
+        )
+
+        then:
+        thrown(IllegalArgumentException)
+    }
+
+    private static HttpServer serve(final int status, final String body, final String contentType) {
+        HttpServer server = HttpServer.create(new InetSocketAddress('127.0.0.1', 0), 0)
+        server.createContext('/jwks') { exchange ->
+            byte[] bytes = body.getBytes(StandardCharsets.UTF_8)
+            exchange.responseHeaders.add('Content-Type', contentType)
+            exchange.sendResponseHeaders(status, bytes.length == 0 ? -1 : bytes.length)
+            if (bytes.length > 0) {
+                exchange.responseBody.write(bytes)
+            }
+            exchange.close()
+        }
+        server.start()
+        server
     }
 
     private OidcHealthIndicator indicator(final Closure<Boolean> probe) {

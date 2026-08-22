@@ -16,8 +16,11 @@
 
 package org.rundeck.oidc.security
 
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry
+import org.rundeck.oidc.CapturingOidcAuditPublisher
 import org.rundeck.oidc.OidcTestConfigurations
 import org.rundeck.oidc.config.OidcConfiguration
+import org.rundeck.oidc.metrics.OidcMetrics
 import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.mock.web.MockHttpServletResponse
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken
@@ -152,6 +155,104 @@ class OidcLogoutSuccessHandlerSpec extends Specification {
 
         then:
         response.redirectedUrl.startsWith(END_SESSION_ENDPOINT)
+    }
+
+    def "publishes rp logout audit and metrics with the protected identity and session"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        SimpleMeterRegistry registry = new SimpleMeterRegistry()
+        OidcMetrics metrics = new OidcMetrics(registry, null)
+        OidcLogoutSuccessHandler observableHandler = new OidcLogoutSuccessHandler(
+                configuration, registrations([end_session_endpoint: END_SESSION_ENDPOINT]), audit, metrics)
+        MockHttpServletRequest request = new MockHttpServletRequest()
+        request.requestedSessionId = 'session-77'
+        MockHttpServletResponse response = new MockHttpServletResponse()
+
+        when:
+        observableHandler.onLogoutSuccess(request, response, oidcAuthentication())
+
+        then: 'the RP logout is redirected to the IdP and recorded'
+        response.redirectedUrl.startsWith(END_SESSION_ENDPOINT)
+        audit.events.size() == 1
+        audit.events[0].event == 'rp_logout'
+        audit.events[0].provider == 'keycloak'
+        audit.events[0].issuer == 'https://auth.snpsgroup.com/realms/platform'
+        audit.events[0].subject == 'user-123'
+        audit.events[0].session == 'session-77'
+        registry.find(OidcMetrics.LOGOUT_METRIC)
+                .tags('mode', 'rp', 'outcome', 'success').counter().count() == 1.0d
+    }
+
+    def "publishes local logout audit and metrics when falling back"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        SimpleMeterRegistry registry = new SimpleMeterRegistry()
+        OidcMetrics metrics = new OidcMetrics(registry, null)
+        OidcLogoutSuccessHandler observableHandler = new OidcLogoutSuccessHandler(
+                configuration, registrations([end_session_endpoint: END_SESSION_ENDPOINT]), audit, metrics)
+        observableHandler.defaultTargetUrl = '/user/loggedout'
+        MockHttpServletResponse response = new MockHttpServletResponse()
+        def authentication = new UsernamePasswordAuthenticationToken('local-user', null)
+
+        when:
+        observableHandler.onLogoutSuccess(new MockHttpServletRequest(), response, authentication)
+
+        then: 'the fallback is recorded as a local logout'
+        response.redirectedUrl == '/user/loggedout'
+        audit.events.size() == 1
+        audit.events[0].event == 'local_logout'
+        audit.events[0].principal == 'local-user'
+        registry.find(OidcMetrics.LOGOUT_METRIC)
+                .tags('mode', 'local', 'outcome', 'success').counter().count() == 1.0d
+    }
+
+    def "publishes local logout without a principal for a null authentication"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        OidcLogoutSuccessHandler observableHandler = new OidcLogoutSuccessHandler(
+                configuration, registrations([end_session_endpoint: END_SESSION_ENDPOINT]),
+                audit, OidcMetrics.noop())
+        observableHandler.defaultTargetUrl = '/user/loggedout'
+
+        when:
+        observableHandler.onLogoutSuccess(new MockHttpServletRequest(), new MockHttpServletResponse(), null)
+
+        then:
+        audit.events.size() == 1
+        audit.events[0].event == 'local_logout'
+        audit.events[0].principal == null
+    }
+
+    def "publishes local logout when RP-initiated logout is disabled for an OIDC identity"() {
+        given:
+        CapturingOidcAuditPublisher audit = new CapturingOidcAuditPublisher()
+        OidcConfiguration restricted = OidcTestConfigurations.enabledConfiguration(
+                [logout: [rpInitiatedEnabled: false]])
+        OidcLogoutSuccessHandler observableHandler = new OidcLogoutSuccessHandler(
+                restricted, registrations([end_session_endpoint: END_SESSION_ENDPOINT]),
+                audit, OidcMetrics.noop())
+        observableHandler.defaultTargetUrl = '/user/loggedout'
+
+        when:
+        observableHandler.onLogoutSuccess(new MockHttpServletRequest(), new MockHttpServletResponse(),
+                oidcAuthentication())
+
+        then:
+        audit.events.size() == 1
+        audit.events[0].event == 'local_logout'
+    }
+
+    def "falls back when the end-session endpoint is blank"() {
+        given:
+        OidcLogoutSuccessHandler handler = handler([end_session_endpoint: '   '])
+        handler.defaultTargetUrl = '/user/loggedout'
+        MockHttpServletResponse response = new MockHttpServletResponse()
+
+        when:
+        handler.onLogoutSuccess(new MockHttpServletRequest(), response, oidcAuthentication())
+
+        then:
+        response.redirectedUrl == '/user/loggedout'
     }
 
     private OidcLogoutSuccessHandler handler(final Map<String, Object> metadata) {
