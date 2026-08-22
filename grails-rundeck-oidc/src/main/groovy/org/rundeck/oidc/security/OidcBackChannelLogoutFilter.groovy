@@ -17,7 +17,11 @@
 package org.rundeck.oidc.security
 
 import com.nimbusds.jose.JOSEObjectType
+import com.nimbusds.jose.JWSAlgorithm
+import com.nimbusds.jose.jwk.source.JWKSource
 import com.nimbusds.jose.proc.DefaultJOSEObjectTypeVerifier
+import com.nimbusds.jose.proc.JWSKeySelector
+import com.nimbusds.jose.proc.JWSVerificationKeySelector
 import com.nimbusds.jose.proc.SecurityContext
 import com.nimbusds.jwt.proc.ConfigurableJWTProcessor
 import groovy.transform.CompileStatic
@@ -26,8 +30,11 @@ import jakarta.servlet.FilterChain
 import jakarta.servlet.ServletException
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
+import org.rundeck.oidc.audit.OidcAuditPublisher
 import org.rundeck.oidc.config.OidcConfiguration
 import org.rundeck.oidc.config.OidcProviderConfiguration
+import org.rundeck.oidc.metrics.OidcInstrumentedJwkSource
+import org.rundeck.oidc.metrics.OidcMetrics
 import org.rundeck.oidc.session.OidcLogoutReplayCache
 import org.rundeck.oidc.session.OidcSessionIndex
 import org.springframework.security.core.session.SessionInformation
@@ -105,6 +112,8 @@ class OidcBackChannelLogoutFilter extends OncePerRequestFilter {
     private final SessionRegistry sessionRegistry
     private final Clock clock
     private final Function<ClientRegistration, JwtDecoder> jwtDecoderFactory
+    private final OidcAuditPublisher audit
+    private final OidcMetrics metrics
     private final Map<String, JwtDecoder> decodersByRegistration = new ConcurrentHashMap<>()
 
     OidcBackChannelLogoutFilter(
@@ -127,6 +136,21 @@ class OidcBackChannelLogoutFilter extends OncePerRequestFilter {
             final Clock clock,
             final Function<ClientRegistration, JwtDecoder> jwtDecoderFactory
     ) {
+        this(configuration, clientRegistrationRepository, sessionIndex, replayCache, sessionRegistry,
+                clock, jwtDecoderFactory, OidcAuditPublisher.noop(), OidcMetrics.noop())
+    }
+
+    OidcBackChannelLogoutFilter(
+            final OidcConfiguration configuration,
+            final ClientRegistrationRepository clientRegistrationRepository,
+            final OidcSessionIndex sessionIndex,
+            final OidcLogoutReplayCache replayCache,
+            final SessionRegistry sessionRegistry,
+            final Clock clock,
+            final Function<ClientRegistration, JwtDecoder> jwtDecoderFactory,
+            final OidcAuditPublisher audit,
+            final OidcMetrics metrics
+    ) {
         this.configuration = Objects.requireNonNull(configuration, 'configuration')
         this.clientRegistrationRepository = Objects.requireNonNull(
                 clientRegistrationRepository, 'clientRegistrationRepository')
@@ -135,6 +159,8 @@ class OidcBackChannelLogoutFilter extends OncePerRequestFilter {
         this.sessionRegistry = Objects.requireNonNull(sessionRegistry, 'sessionRegistry')
         this.clock = Objects.requireNonNull(clock, 'clock')
         this.jwtDecoderFactory = jwtDecoderFactory
+        this.audit = Objects.requireNonNull(audit, 'audit')
+        this.metrics = Objects.requireNonNull(metrics, 'metrics')
     }
 
     @Override
@@ -171,7 +197,7 @@ class OidcBackChannelLogoutFilter extends OncePerRequestFilter {
 
         final String logoutToken = request.getParameter(LOGOUT_TOKEN_PARAMETER)
         if (logoutToken == null || logoutToken.trim().isEmpty()) {
-            sendProtocolError(response, HttpServletResponse.SC_BAD_REQUEST, 'missing_token')
+            rejectToken(response, registrationId, null, 'missing_token')
             return
         }
 
@@ -179,7 +205,8 @@ class OidcBackChannelLogoutFilter extends OncePerRequestFilter {
         try {
             jwt = decoderFor(registration).decode(logoutToken)
         } catch (JwtException | IllegalArgumentException ignored) {
-            sendProtocolError(response, HttpServletResponse.SC_BAD_REQUEST, 'invalid_token')
+            // The signature did not verify; claims are untrusted and stay out of the audit record.
+            rejectToken(response, registrationId, null, 'invalid_token')
             return
         }
 
@@ -187,23 +214,58 @@ class OidcBackChannelLogoutFilter extends OncePerRequestFilter {
         if (policyViolation != null) {
             log.info('Rejected back-channel logout token [provider:{}, reason:{}]',
                     registrationId, policyViolation)
-            sendProtocolError(response, HttpServletResponse.SC_BAD_REQUEST, policyViolation)
+            rejectToken(response, registrationId, jwt, policyViolation)
             return
         }
 
         final String jti = jwt.getClaimAsString(JwtClaimNames.JTI)
         if (!replayCache.tryConsume(jti)) {
             log.info('Rejected replayed back-channel logout token [provider:{}]', registrationId)
-            sendProtocolError(response, HttpServletResponse.SC_BAD_REQUEST, 'replayed_token')
+            rejectToken(response, registrationId, jwt, 'replayed_token')
             return
         }
 
         final int expiredSessions = expireSessionsFor(jwt)
+        audit.backChannelLogout(
+                registrationId,
+                jwt.getClaimAsString(IdTokenClaimNames.ISS),
+                jwt.getClaimAsString(IdTokenClaimNames.SUB),
+                'accepted',
+                null
+        )
+        metrics.recordLogout('backchannel', 'success')
         log.info('Back-channel logout accepted [provider:{}, expiredSessions:{}]',
                 registrationId, expiredSessions)
         response.setStatus(HttpServletResponse.SC_OK)
         response.writer.print('ok')
         response.flushBuffer()
+    }
+
+    /**
+     * Answers a protocol failure and records it: every terminal rejection of a logout token
+     * reaches the audit trail (HMAC-protecting any signature-verified identity) and the logout
+     * counter with mode {@code backchannel}.
+     *
+     * @param response the response receiving the bounded protocol error
+     * @param registrationId the addressed registration identifier
+     * @param jwt the signature-verified logout token, or {@code null} when it never verified
+     * @param reason the bounded rejection reason code
+     */
+    private void rejectToken(
+            final HttpServletResponse response,
+            final String registrationId,
+            final Jwt jwt,
+            final String reason
+    ) throws IOException {
+        audit.backChannelLogout(
+                registrationId,
+                jwt?.getClaimAsString(IdTokenClaimNames.ISS),
+                jwt?.getClaimAsString(IdTokenClaimNames.SUB),
+                'rejected',
+                reason
+        )
+        metrics.recordLogout('backchannel', 'rejected')
+        sendProtocolError(response, HttpServletResponse.SC_BAD_REQUEST, reason)
     }
 
     /**
@@ -294,12 +356,41 @@ class OidcBackChannelLogoutFilter extends OncePerRequestFilter {
                     @Override
                     void accept(final ConfigurableJWTProcessor<SecurityContext> processor) {
                         processor.setJWSTypeVerifier(LOGOUT_TOKEN_TYPE_VERIFIER)
+                        instrumentJwkSource(processor)
                     }
                 }
         NimbusJwtDecoder.withJwkSetUri(registration.providerDetails.jwkSetUri)
                 .jwsAlgorithm(SignatureAlgorithm.RS256)
                 .jwtProcessorCustomizer(typeVerifierCustomizer)
                 .build()
+    }
+
+    /**
+     * Wraps the provider JWK source of the processor's key selector so key-set resolutions feed
+     * {@code rundeck.oidc.jwks_refresh}. The decoder is built with a single expected algorithm,
+     * so the selector shape is the single-algorithm {@link JWSVerificationKeySelector}; any
+     * other shape is left untouched rather than reconstructed.
+     *
+     * @param processor the JWT processor being configured
+     */
+    private void instrumentJwkSource(final ConfigurableJWTProcessor<SecurityContext> processor) {
+        if (metrics.noop) {
+            return
+        }
+        final JWSKeySelector<SecurityContext> keySelector = processor.getJWSKeySelector()
+        if (!(keySelector instanceof JWSVerificationKeySelector)) {
+            return
+        }
+        final JWSVerificationKeySelector<SecurityContext> verificationSelector =
+                (JWSVerificationKeySelector<SecurityContext>) keySelector
+        final JWSAlgorithm expectedAlgorithm = verificationSelector.getExpectedJWSAlgorithm()
+        if (expectedAlgorithm == null) {
+            return
+        }
+        final JWKSource<SecurityContext> instrumentedSource = new OidcInstrumentedJwkSource<SecurityContext>(
+                verificationSelector.getJWKSource(), metrics)
+        processor.setJWSKeySelector(new JWSVerificationKeySelector<SecurityContext>(
+                expectedAlgorithm, instrumentedSource))
     }
 
     private static boolean boundedIdentifier(final String value, final int maximumLength) {

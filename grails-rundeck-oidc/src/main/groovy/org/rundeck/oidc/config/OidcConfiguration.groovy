@@ -77,6 +77,8 @@ final class OidcConfiguration {
     final int logoutReplayCacheTtlSeconds
     final int logoutReplayCacheMaximumEntries
     final int logoutMaximumLogoutTokenAgeSeconds
+    final String auditHmacKeyFile
+    final String auditPreviousHmacKeyFile
 
     private OidcConfiguration(
             final boolean enabled,
@@ -105,7 +107,9 @@ final class OidcConfiguration {
             final URI logoutPostLogoutRedirectUri,
             final int logoutReplayCacheTtlSeconds,
             final int logoutReplayCacheMaximumEntries,
-            final int logoutMaximumLogoutTokenAgeSeconds
+            final int logoutMaximumLogoutTokenAgeSeconds,
+            final String auditHmacKeyFile,
+            final String auditPreviousHmacKeyFile
     ) {
         this.enabled = enabled
         this.primaryAuthenticationMode = primaryAuthenticationMode
@@ -134,6 +138,8 @@ final class OidcConfiguration {
         this.logoutReplayCacheTtlSeconds = logoutReplayCacheTtlSeconds
         this.logoutReplayCacheMaximumEntries = logoutReplayCacheMaximumEntries
         this.logoutMaximumLogoutTokenAgeSeconds = logoutMaximumLogoutTokenAgeSeconds
+        this.auditHmacKeyFile = auditHmacKeyFile
+        this.auditPreviousHmacKeyFile = auditPreviousHmacKeyFile
     }
 
     /**
@@ -156,6 +162,7 @@ final class OidcConfiguration {
         final Map<String, ?> breakGlass = mapValue(values.get('breakGlass'), 'breakGlass', Collections.<String, Object>emptyMap())
         final Map<String, ?> session = mapValue(values.get('session'), 'session', Collections.<String, Object>emptyMap())
         final Map<String, ?> logout = mapValue(values.get('logout'), 'logout', Collections.<String, Object>emptyMap())
+        final Map<String, ?> audit = mapValue(values.get('audit'), 'audit', Collections.<String, Object>emptyMap())
         final Map<String, ?> providerValues = mapValue(values.get('providers'), 'providers', Collections.<String, Object>emptyMap())
         final Map<String, OidcProviderConfiguration> providers = new LinkedHashMap<>()
 
@@ -194,7 +201,9 @@ final class OidcConfiguration {
                         defaultPostLogoutRedirectUri(canonicalBaseUrl)),
                 integerValue(logout.get('replayCacheTtlSeconds'), 'logout.replayCacheTtlSeconds', 600),
                 integerValue(logout.get('replayCacheMaximumEntries'), 'logout.replayCacheMaximumEntries', 10000),
-                integerValue(logout.get('maximumLogoutTokenAgeSeconds'), 'logout.maximumLogoutTokenAgeSeconds', 300)
+                integerValue(logout.get('maximumLogoutTokenAgeSeconds'), 'logout.maximumLogoutTokenAgeSeconds', 300),
+                stringValue(audit.get('hmacKeyFile'), 'audit.hmacKeyFile', null),
+                stringValue(audit.get('previousHmacKeyFile'), 'audit.previousHmacKeyFile', null)
         )
     }
 

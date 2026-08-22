@@ -20,10 +20,14 @@ import grails.plugins.Plugin
 import grails.util.Environment
 import groovy.transform.CompileDynamic
 import groovy.transform.CompileStatic
+import org.rundeck.oidc.audit.OidcAuditPublisher
 import org.rundeck.oidc.config.OidcConfiguration
 import org.rundeck.oidc.config.OidcConfigurationFactoryBean
 import org.rundeck.oidc.config.OidcConfigurationValidator
+import org.rundeck.oidc.health.OidcHealthIndicator
+import org.rundeck.oidc.metrics.OidcMetricsFactoryBean
 import org.rundeck.oidc.security.DiscardingOAuth2AuthorizedClientRepository
+import org.rundeck.oidc.security.OidcAuthenticationFailureHandler
 import org.rundeck.oidc.security.OidcAuthenticationProviderFactoryBean
 import org.rundeck.oidc.security.OidcAuthenticationSuccessHandler
 import org.rundeck.oidc.security.OidcBackChannelLogoutFilter
@@ -39,9 +43,12 @@ import org.rundeck.oidc.session.OidcAbsoluteSessionTimeoutFilter
 import org.rundeck.oidc.session.OidcLogoutReplayCache
 import org.rundeck.oidc.session.OidcSessionIndex
 import org.springframework.boot.web.servlet.FilterRegistrationBean
+import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestCustomizers
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestRedirectFilter
-import org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler
+import org.springframework.util.ClassUtils
 
+import java.security.SecureRandom
+import java.time.Clock
 import java.util.Collections
 
 /**
@@ -109,6 +116,13 @@ class RundeckOidcGrailsPlugin extends Plugin {
             }
 
             oidcClientSecretResolver(OidcClientSecretResolver)
+            // Audit and metrics are wired before the flow components that publish into them; the
+            // audit publisher loads its HMAC key material here and fails fast when it is unsafe.
+            oidcAuditPublisher(OidcAuditPublisher, validatedConfiguration, ref('oidcClientSecretResolver'))
+            oidcSessionIndex(OidcSessionIndex)
+            oidcMetrics(OidcMetricsFactoryBean) {
+                sessionIndex = ref('oidcSessionIndex')
+            }
             oidcClientRegistrationRepository(OidcClientRegistrationRepositoryFactoryBean) {
                 configuration = validatedConfiguration
                 clientSecretResolver = ref('oidcClientSecretResolver')
@@ -120,24 +134,40 @@ class RundeckOidcGrailsPlugin extends Plugin {
             oidcAuthorizationRequestResolver(
                     RundeckOidcAuthorizationRequestResolver,
                     ref('oidcClientRegistrationRepository'),
-                    ref('rundeckOidcConfiguration')
+                    ref('rundeckOidcConfiguration'),
+                    new SecureRandom(),
+                    OAuth2AuthorizationRequestCustomizers.withPkce(),
+                    ref('oidcAuditPublisher')
             )
             oidcAuthorizedClientRepository(DiscardingOAuth2AuthorizedClientRepository)
-            oidcUserService(RundeckOidcUserService, ref('rundeckOidcConfiguration'))
+            oidcUserService(
+                    RundeckOidcUserService,
+                    ref('rundeckOidcConfiguration'),
+                    null,
+                    ref('oidcAuditPublisher'),
+                    ref('oidcMetrics')
+            )
             oidcAuthenticationProvider(OidcAuthenticationProviderFactoryBean) {
                 configuration = validatedConfiguration
                 oidcUserService = ref('oidcUserService')
+                metrics = ref('oidcMetrics')
             }
-            oidcSessionIndex(OidcSessionIndex)
             oidcLogoutReplayCache(OidcLogoutReplayCache, ref('rundeckOidcConfiguration'))
             oidcAuthenticationSuccessHandler(
                     OidcAuthenticationSuccessHandler,
                     ref('rundeckOidcConfiguration'),
-                    ref('oidcSessionIndex')
+                    ref('oidcSessionIndex'),
+                    Clock.systemUTC(),
+                    ref('oidcAuditPublisher'),
+                    ref('oidcMetrics')
             ) {
                 defaultTargetUrl = '/'
             }
-            oidcAuthenticationFailureHandler(SimpleUrlAuthenticationFailureHandler, '/oidc/error')
+            oidcAuthenticationFailureHandler(
+                    OidcAuthenticationFailureHandler,
+                    ref('oidcAuditPublisher'),
+                    ref('oidcMetrics')
+            )
             oidcLoginAuthenticationFilter(OidcLoginAuthenticationFilterFactoryBean) {
                 configuration = validatedConfiguration
                 clientRegistrationRepository = ref('oidcClientRegistrationRepository')
@@ -156,7 +186,9 @@ class RundeckOidcGrailsPlugin extends Plugin {
             oidcAbsoluteSessionTimeoutFilter(
                     OidcAbsoluteSessionTimeoutFilter,
                     ref('rundeckOidcConfiguration'),
-                    ref('oidcSessionIndex')
+                    ref('oidcSessionIndex'),
+                    Clock.systemUTC(),
+                    ref('oidcAuditPublisher')
             )
             oidcBackChannelLogoutFilter(
                     OidcBackChannelLogoutFilter,
@@ -164,7 +196,11 @@ class RundeckOidcGrailsPlugin extends Plugin {
                     ref('oidcClientRegistrationRepository'),
                     ref('oidcSessionIndex'),
                     ref('oidcLogoutReplayCache'),
-                    ref('sessionRegistry')
+                    ref('sessionRegistry'),
+                    Clock.systemUTC(),
+                    null,
+                    ref('oidcAuditPublisher'),
+                    ref('oidcMetrics')
             )
 
             // RP-initiated logout: overrides the spring-security-core success handler (this plugin
@@ -178,7 +214,9 @@ class RundeckOidcGrailsPlugin extends Plugin {
             logoutSuccessHandler(
                     OidcLogoutSuccessHandler,
                     ref('rundeckOidcConfiguration'),
-                    ref('oidcClientRegistrationRepository')
+                    ref('oidcClientRegistrationRepository'),
+                    ref('oidcAuditPublisher'),
+                    ref('oidcMetrics')
             ) {
                 redirectStrategy = ref('redirectStrategy')
                 defaultTargetUrl = afterLogoutUrl
@@ -210,6 +248,18 @@ class RundeckOidcGrailsPlugin extends Plugin {
             oidcBackChannelLogoutFilterDeregistrationBean(FilterRegistrationBean) {
                 filter = ref('oidcBackChannelLogoutFilter')
                 enabled = false
+            }
+
+            // IdP reachability indicator: reports UP/DEGRADED only, never participates in
+            // liveness/readiness, and is skipped entirely when the actuator API is absent.
+            if (ClassUtils.isPresent(
+                    'org.springframework.boot.actuate.health.HealthIndicator',
+                    RundeckOidcGrailsPlugin.classLoader)) {
+                oidcHealthIndicator(
+                        OidcHealthIndicator,
+                        ref('rundeckOidcConfiguration'),
+                        ref('oidcClientRegistrationRepository')
+                )
             }
         }
     }

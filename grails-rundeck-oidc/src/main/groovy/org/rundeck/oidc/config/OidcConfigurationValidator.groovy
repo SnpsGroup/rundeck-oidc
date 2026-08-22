@@ -76,6 +76,7 @@ final class OidcConfigurationValidator {
         validateRange(configuration.logoutReplayCacheMaximumEntries, 'logout.replayCacheMaximumEntries', 100, 1000000)
         validateRange(configuration.logoutMaximumLogoutTokenAgeSeconds, 'logout.maximumLogoutTokenAgeSeconds', 30, 3600)
         validatePostLogoutRedirectUri(configuration)
+        validateAudit(configuration)
 
         if (configuration.providers.isEmpty()) {
             throw new OidcConfigurationException('enabled OIDC requires at least one enabled provider')
@@ -152,6 +153,43 @@ final class OidcConfigurationValidator {
                 effectivePort(postLogoutRedirectUri) != effectivePort(canonicalBaseUrl)) {
             throw new OidcConfigurationException(
                     'logout.postLogoutRedirectUri must stay on the canonicalBaseUrl origin')
+        }
+    }
+
+    /**
+     * The audit trail protects subject and session identifiers with an HMAC keyed by an
+     * operational secret. Enabling OIDC therefore requires the HMAC key file to be present and
+     * safe, and to be a distinct secret from every provider client secret so the compromise of
+     * one does not expose the other. The optional previous key file (temporary dual-read during
+     * rotation) is validated with the same policy when configured.
+     *
+     * @param configuration validated native OIDC configuration
+     * @throws OidcConfigurationException when the audit HMAC key material is missing or unsafe
+     */
+    private void validateAudit(final OidcConfiguration configuration) {
+        requireNonBlank(configuration.auditHmacKeyFile, 'audit.hmacKeyFile')
+        clientSecretFileValidator.validate(configuration.auditHmacKeyFile, 'audit.hmacKeyFile')
+        for (OidcProviderConfiguration provider : configuration.providers.values()) {
+            if (provider.clientSecretFile != null && samePath(provider.clientSecretFile, configuration.auditHmacKeyFile)) {
+                throw new OidcConfigurationException(
+                        'audit.hmacKeyFile must be a distinct secret from the provider client secret')
+            }
+        }
+        if (configuration.auditPreviousHmacKeyFile != null && !configuration.auditPreviousHmacKeyFile.trim().isEmpty()) {
+            clientSecretFileValidator.validate(configuration.auditPreviousHmacKeyFile, 'audit.previousHmacKeyFile')
+            if (samePath(configuration.auditPreviousHmacKeyFile, configuration.auditHmacKeyFile)) {
+                throw new OidcConfigurationException(
+                        'audit.previousHmacKeyFile must differ from audit.hmacKeyFile')
+            }
+        }
+    }
+
+    private static boolean samePath(final String left, final String right) {
+        try {
+            return java.nio.file.Path.of(left).toAbsolutePath().normalize() ==
+                    java.nio.file.Path.of(right).toAbsolutePath().normalize()
+        } catch (java.nio.file.InvalidPathException ignored) {
+            return left == right
         }
     }
 

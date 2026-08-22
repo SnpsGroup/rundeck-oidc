@@ -108,11 +108,14 @@ class RundeckOidcGrailsPluginEnabledSpec extends Specification {
     private RundeckOidcGrailsPlugin enabledPlugin() {
         Path secretFile = temporaryDirectory.resolve('client-secret')
         Files.writeString(secretFile, 'test-secret\n')
+        Path auditKeyFile = temporaryDirectory.resolve('audit-hmac-key')
+        Files.writeString(auditKeyFile, 'test-audit-hmac-key\n')
         Map<String, Object> oidcConfiguration = [
                 enabled: true,
                 primaryAuthenticationMode: 'native_oidc',
                 canonicalBaseUrl: 'https://ops.snpsgroup.com',
                 allowedRoles: ['rundeck-operator'],
+                audit: [hmacKeyFile: auditKeyFile.toString()],
                 network: [allowedProviderHosts: ['auth.snpsgroup.com']],
                 providers: [
                         keycloak: [

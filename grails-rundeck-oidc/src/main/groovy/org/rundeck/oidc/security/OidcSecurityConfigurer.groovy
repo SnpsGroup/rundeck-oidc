@@ -16,12 +16,14 @@
 
 package org.rundeck.oidc.security
 
+import com.nimbusds.jose.KeySourceException
 import grails.core.GrailsApplication
 import grails.plugin.springsecurity.SecurityFilterPosition
 import grails.plugin.springsecurity.SpringSecurityUtils
 import groovy.transform.CompileStatic
 import org.rundeck.oidc.config.OidcConfiguration
 import org.rundeck.oidc.config.OidcProviderConfiguration
+import org.rundeck.oidc.metrics.OidcMetrics
 import org.springframework.context.ApplicationContext
 import org.springframework.security.authentication.AuthenticationManager
 import org.springframework.security.authentication.AuthenticationProvider
@@ -34,7 +36,9 @@ import org.springframework.security.oauth2.core.OAuth2TokenValidator
 import org.springframework.security.oauth2.jose.jws.JwsAlgorithm
 import org.springframework.security.oauth2.jose.jws.SignatureAlgorithm
 import org.springframework.security.oauth2.jwt.Jwt
+import org.springframework.security.oauth2.jwt.JwtDecoder
 import org.springframework.security.oauth2.jwt.JwtDecoderFactory
+import org.springframework.security.oauth2.jwt.JwtException
 import org.springframework.security.web.authentication.session.CompositeSessionAuthenticationStrategy
 import org.springframework.security.web.authentication.session.ConcurrentSessionControlAuthenticationStrategy
 import org.springframework.security.web.authentication.session.RegisterSessionAuthenticationStrategy
@@ -192,6 +196,94 @@ final class OidcSecurityConfigurer {
                 } as Function<ClientRegistration, OAuth2TokenValidator<Jwt>>
         )
         decoderFactory
+    }
+
+    /**
+     * Builds the strict ID token decoder factory with JWK retrieval failure observation.
+     *
+     * <p>The Spring decoder factory owns the JWK source internally, so on the ID-token path only
+     * retrieval <em>failures</em> are observable through public APIs; they increment
+     * {@code rundeck.oidc.jwks_refresh{outcome=error}}. Successful resolutions on this path are
+     * not counted; the success side of the metric is recorded where the module owns the JWK
+     * source (the back-channel logout decoder).</p>
+     *
+     * @param configuration validated native OIDC configuration
+     * @param metrics the module metrics sink; a no-op returns the plain factory
+     * @return the decoder factory observing JWK retrieval failures
+     */
+    static JwtDecoderFactory<ClientRegistration> buildIdTokenDecoderFactory(
+            final OidcConfiguration configuration,
+            final OidcMetrics metrics
+    ) {
+        final JwtDecoderFactory<ClientRegistration> delegate = buildIdTokenDecoderFactory(configuration)
+        if (metrics == null || metrics.noop) {
+            return delegate
+        }
+        return new JwksObservingJwtDecoderFactory(delegate, metrics)
+    }
+
+    /**
+     * Wraps every ID token decoder so JWK retrieval failures become observable without touching
+     * the decoding pipeline itself.
+     */
+    @CompileStatic
+    private static final class JwksObservingJwtDecoderFactory implements JwtDecoderFactory<ClientRegistration> {
+
+        private final JwtDecoderFactory<ClientRegistration> delegate
+        private final OidcMetrics metrics
+
+        JwksObservingJwtDecoderFactory(final JwtDecoderFactory<ClientRegistration> delegate, final OidcMetrics metrics) {
+            this.delegate = Objects.requireNonNull(delegate, 'delegate')
+            this.metrics = Objects.requireNonNull(metrics, 'metrics')
+        }
+
+        @Override
+        JwtDecoder createDecoder(final ClientRegistration clientRegistration) {
+            return new JwksObservingJwtDecoder(delegate.createDecoder(clientRegistration), metrics)
+        }
+    }
+
+    /**
+     * Delegates decoding unchanged and counts a JWK refresh error when the failure cause chain
+     * contains a JOSE key-source error (unreachable or broken provider JWKS endpoint).
+     */
+    @CompileStatic
+    private static final class JwksObservingJwtDecoder implements JwtDecoder {
+
+        private static final int MAXIMUM_CAUSE_DEPTH = 10
+
+        private final JwtDecoder delegate
+        private final OidcMetrics metrics
+
+        JwksObservingJwtDecoder(final JwtDecoder delegate, final OidcMetrics metrics) {
+            this.delegate = Objects.requireNonNull(delegate, 'delegate')
+            this.metrics = Objects.requireNonNull(metrics, 'metrics')
+        }
+
+        @Override
+        Jwt decode(final String token) throws JwtException {
+            try {
+                return delegate.decode(token)
+            } catch (JwtException exception) {
+                if (causedByJwkSourceFailure(exception)) {
+                    metrics.recordJwksRefresh('error')
+                }
+                throw exception
+            }
+        }
+
+        private static boolean causedByJwkSourceFailure(final Throwable throwable) {
+            Throwable current = throwable
+            int depth = 0
+            while (current != null && depth < MAXIMUM_CAUSE_DEPTH) {
+                if (current instanceof KeySourceException) {
+                    return true
+                }
+                current = current.cause
+                depth++
+            }
+            return false
+        }
     }
 
     /**

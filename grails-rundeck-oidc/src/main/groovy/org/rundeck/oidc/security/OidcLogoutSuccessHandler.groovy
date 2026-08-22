@@ -21,8 +21,10 @@ import groovy.util.logging.Slf4j
 import jakarta.servlet.ServletException
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
+import org.rundeck.oidc.audit.OidcAuditPublisher
 import org.rundeck.oidc.config.OidcConfiguration
 import org.rundeck.oidc.config.OidcProviderConfiguration
+import org.rundeck.oidc.metrics.OidcMetrics
 import org.springframework.security.core.Authentication
 import org.springframework.security.oauth2.client.registration.ClientRegistration
 import org.springframework.security.oauth2.client.registration.ClientRegistrationRepository
@@ -63,14 +65,27 @@ class OidcLogoutSuccessHandler extends SimpleUrlLogoutSuccessHandler {
     private final OidcConfiguration configuration
     private final ClientRegistrationRepository clientRegistrationRepository
     private final SecureRandom secureRandom = new SecureRandom()
+    private final OidcAuditPublisher audit
+    private final OidcMetrics metrics
 
     OidcLogoutSuccessHandler(
             final OidcConfiguration configuration,
             final ClientRegistrationRepository clientRegistrationRepository
     ) {
+        this(configuration, clientRegistrationRepository, OidcAuditPublisher.noop(), OidcMetrics.noop())
+    }
+
+    OidcLogoutSuccessHandler(
+            final OidcConfiguration configuration,
+            final ClientRegistrationRepository clientRegistrationRepository,
+            final OidcAuditPublisher audit,
+            final OidcMetrics metrics
+    ) {
         this.configuration = Objects.requireNonNull(configuration, 'configuration')
         this.clientRegistrationRepository = Objects.requireNonNull(
                 clientRegistrationRepository, 'clientRegistrationRepository')
+        this.audit = Objects.requireNonNull(audit, 'audit')
+        this.metrics = Objects.requireNonNull(metrics, 'metrics')
     }
 
     @Override
@@ -81,11 +96,41 @@ class OidcLogoutSuccessHandler extends SimpleUrlLogoutSuccessHandler {
     ) throws ServletException, IOException {
         final String idpLogoutUrl = resolveIdpLogoutUrl(authentication)
         if (idpLogoutUrl == null) {
+            // Local-only logout (non-OIDC authentication, RP logout disabled or provider without
+            // an end-session endpoint): the Rundeck session was already cleared by the handlers.
+            audit.localLogout(authentication?.name)
+            metrics.recordLogout('local', 'success')
             super.onLogoutSuccess(request, response, authentication)
             return
         }
+        auditRpLogout(authentication, request)
+        metrics.recordLogout('rp', 'success')
         response.setHeader('Cache-Control', 'no-store')
         response.sendRedirect(idpLogoutUrl)
+    }
+
+    /**
+     * Records the RP-initiated logout that hands the user back to the provider end-session
+     * endpoint, protecting the identity and the session identifier with the audit HMAC. The
+     * session itself was already invalidated by the logout handlers; the requested session id
+     * (carried by the logout request cookie) remains available for correlation.
+     *
+     * @param authentication the authentication that was active at logout time
+     * @param request the logout request carrying the session cookie
+     */
+    private void auditRpLogout(final Authentication authentication, final HttpServletRequest request) {
+        if (authentication == null || !(authentication.principal instanceof OidcUser)) {
+            return
+        }
+        final OidcUser user = (OidcUser) authentication.principal
+        final String issuer = user.getClaimAsString(IdTokenClaimNames.ISS)
+        final OidcProviderConfiguration provider = providerForIssuer(issuer)
+        audit.rpLogout(
+                provider?.registrationId,
+                issuer,
+                user.getClaimAsString(IdTokenClaimNames.SUB),
+                request?.requestedSessionId
+        )
     }
 
     private String resolveIdpLogoutUrl(final Authentication authentication) {

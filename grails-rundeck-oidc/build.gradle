@@ -56,9 +56,16 @@ dependencies {
     implementation "org.springframework.security:spring-security-oauth2-client"
     implementation "org.springframework.security:spring-security-oauth2-jose"
     implementation "org.apache.grails:grails-spring-security:${grailsSpringSecurityVersion}"
+    // Observability is provided by the Rundeck application at runtime (actuator + Micrometer);
+    // the module only compiles against the APIs and degrades gracefully when they are absent.
+    compileOnly platform("org.springframework.boot:spring-boot-dependencies:$springBootVersion")
+    compileOnly "io.micrometer:micrometer-core"
+    compileOnly "org.springframework.boot:spring-boot-actuator"
     compileOnly "jakarta.servlet:jakarta.servlet-api:${jakartaServletVersion}"
     testImplementation "org.spockframework:spock-core:${spockVersion}"
     testImplementation "org.apache.grails:grails-testing-support-web"
+    testImplementation "io.micrometer:micrometer-core"
+    testImplementation "org.springframework.boot:spring-boot-actuator"
     testRuntimeOnly "jakarta.servlet:jakarta.servlet-api:${jakartaServletVersion}"
 }
 

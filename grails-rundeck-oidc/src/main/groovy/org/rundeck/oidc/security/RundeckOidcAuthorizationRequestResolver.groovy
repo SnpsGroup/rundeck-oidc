@@ -18,6 +18,7 @@ package org.rundeck.oidc.security
 
 import groovy.transform.CompileStatic
 import jakarta.servlet.http.HttpServletRequest
+import org.rundeck.oidc.audit.OidcAuditPublisher
 import org.rundeck.oidc.config.OidcConfiguration
 import org.rundeck.oidc.config.OidcProviderConfiguration
 import org.springframework.security.oauth2.client.registration.ClientRegistration
@@ -29,6 +30,7 @@ import org.springframework.security.oauth2.core.oidc.endpoint.OidcParameterNames
 
 import java.security.SecureRandom
 import java.util.Base64
+import java.util.UUID
 import java.util.function.Consumer
 
 /**
@@ -54,6 +56,7 @@ final class RundeckOidcAuthorizationRequestResolver implements OAuth2Authorizati
     private final OidcConfiguration configuration
     private final SecureRandom secureRandom
     private final Consumer<OAuth2AuthorizationRequest.Builder> pkceCustomizer
+    private final OidcAuditPublisher audit
 
     RundeckOidcAuthorizationRequestResolver(
             final ClientRegistrationRepository clientRegistrationRepository,
@@ -76,10 +79,21 @@ final class RundeckOidcAuthorizationRequestResolver implements OAuth2Authorizati
             final SecureRandom secureRandom,
             final Consumer<OAuth2AuthorizationRequest.Builder> pkceCustomizer
     ) {
+        this(clientRegistrationRepository, configuration, secureRandom, pkceCustomizer, OidcAuditPublisher.noop())
+    }
+
+    RundeckOidcAuthorizationRequestResolver(
+            final ClientRegistrationRepository clientRegistrationRepository,
+            final OidcConfiguration configuration,
+            final SecureRandom secureRandom,
+            final Consumer<OAuth2AuthorizationRequest.Builder> pkceCustomizer,
+            final OidcAuditPublisher audit
+    ) {
         this.clientRegistrationRepository = Objects.requireNonNull(clientRegistrationRepository, 'clientRegistrationRepository')
         this.configuration = Objects.requireNonNull(configuration, 'configuration')
         this.secureRandom = Objects.requireNonNull(secureRandom, 'secureRandom')
         this.pkceCustomizer = Objects.requireNonNull(pkceCustomizer, 'pkceCustomizer')
+        this.audit = Objects.requireNonNull(audit, 'audit')
     }
 
     @Override
@@ -132,6 +146,7 @@ final class RundeckOidcAuthorizationRequestResolver implements OAuth2Authorizati
             additionalParameters.put(ACR_VALUES_PARAMETER, String.join(' ', provider.requiredAcr))
         }
 
+        audit.loginStarted(registration.registrationId, UUID.randomUUID().toString())
         return OAuth2AuthorizationRequest.from(request)
                 .attributes(attributes)
                 .additionalParameters(additionalParameters)

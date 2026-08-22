@@ -29,6 +29,7 @@ import java.util.Locale
 
 class OidcConfigurationValidatorSpec extends Specification {
     private static final Path SHARED_SECRET_FILE = createSharedSecretFile()
+    private static final Path SHARED_AUDIT_KEY_FILE = createSharedSecretFile()
 
     @TempDir
     Path temporaryDirectory
@@ -171,6 +172,67 @@ class OidcConfigurationValidatorSpec extends Specification {
         exception.message.contains('regular file')
     }
 
+    def "rejects a missing or blank audit HMAC key file when enabled"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration([
+                audit: auditOverrides
+        ]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('audit.hmacKeyFile')
+
+        where:
+        auditOverrides << [[hmacKeyFile: null], [hmacKeyFile: ''], [hmacKeyFile: '   ']]
+    }
+
+    def "rejects a nonexistent audit HMAC key file"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration([
+                audit: [hmacKeyFile: temporaryDirectory.resolve('missing-audit-key').toString()]
+        ]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('regular file')
+    }
+
+    def "rejects reusing the client secret as the audit HMAC key"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration([
+                audit: [hmacKeyFile: SHARED_SECRET_FILE.toString()]
+        ]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('distinct secret')
+    }
+
+    def "rejects a previous audit HMAC key identical to the current one"() {
+        when:
+        validator.validate(OidcConfiguration.from(validConfiguration([
+                audit: [hmacKeyFile: SHARED_AUDIT_KEY_FILE.toString(),
+                        previousHmacKeyFile: SHARED_AUDIT_KEY_FILE.toString()]
+        ]), false, false, true))
+
+        then:
+        OidcConfigurationException exception = thrown()
+        exception.message.contains('previousHmacKeyFile')
+    }
+
+    def "accepts a distinct previous audit HMAC key for dual-read rotation"() {
+        when:
+        OidcConfiguration configuration = OidcConfiguration.from(validConfiguration([
+                audit: [hmacKeyFile: SHARED_AUDIT_KEY_FILE.toString(),
+                        previousHmacKeyFile: SHARED_SECRET_FILE.toString()]
+        ]), false, false, true)
+        validator.validate(configuration)
+
+        then:
+        noExceptionThrown()
+        configuration.auditPreviousHmacKeyFile == SHARED_SECRET_FILE.toString()
+    }
+
     @Requires({ !System.getProperty('os.name').toLowerCase(Locale.ROOT).contains('windows') })
     def "rejects a symbolic link client secret file"() {
         given:
@@ -222,6 +284,7 @@ class OidcConfigurationValidatorSpec extends Specification {
             maxGroups: 64,
             maxGroupLength: 128,
             allowedRoles: ['rundeck-operator', 'rundeck-admin'],
+            audit: [hmacKeyFile: SHARED_AUDIT_KEY_FILE.toString()],
             network: [allowedProviderHosts: ['auth.snpsgroup.com']],
             providers: [keycloak: provider()]
         ]

@@ -17,8 +17,10 @@
 package org.rundeck.oidc.security
 
 import groovy.transform.CompileStatic
+import org.rundeck.oidc.audit.OidcAuditPublisher
 import org.rundeck.oidc.config.OidcConfiguration
 import org.rundeck.oidc.config.OidcProviderConfiguration
+import org.rundeck.oidc.metrics.OidcMetrics
 import org.springframework.security.core.GrantedAuthority
 import org.springframework.security.core.authority.SimpleGrantedAuthority
 import org.springframework.security.oauth2.client.oidc.userinfo.OidcUserRequest
@@ -53,12 +55,23 @@ class RundeckOidcUserService extends OidcUserService {
     private final OidcConfiguration configuration
     private final Map<String, OidcRoleMapper> roleMappers
     private final Function<OidcUserRequest, OidcUser> delegate
+    private final OidcAuditPublisher audit
+    private final OidcMetrics metrics
 
     RundeckOidcUserService(final OidcConfiguration configuration) {
         this(configuration, null)
     }
 
     RundeckOidcUserService(final OidcConfiguration configuration, final Function<OidcUserRequest, OidcUser> delegate) {
+        this(configuration, delegate, OidcAuditPublisher.noop(), OidcMetrics.noop())
+    }
+
+    RundeckOidcUserService(
+            final OidcConfiguration configuration,
+            final Function<OidcUserRequest, OidcUser> delegate,
+            final OidcAuditPublisher audit,
+            final OidcMetrics metrics
+    ) {
         this.configuration = Objects.requireNonNull(configuration, 'configuration')
         final Map<String, OidcRoleMapper> mappers = new LinkedHashMap<>()
         for (Map.Entry<String, OidcProviderConfiguration> entry : configuration.providers.entrySet()) {
@@ -66,6 +79,8 @@ class RundeckOidcUserService extends OidcUserService {
         }
         this.roleMappers = Collections.unmodifiableMap(mappers)
         this.delegate = delegate
+        this.audit = Objects.requireNonNull(audit, 'audit')
+        this.metrics = Objects.requireNonNull(metrics, 'metrics')
     }
 
     @Override
@@ -88,9 +103,11 @@ class RundeckOidcUserService extends OidcUserService {
 
         final OidcRoleMapper.Result mapping = roleMappers.get(registrationId).map(raw.claims.get(provider.groupsClaim))
         if (mapping.denied) {
+            denyRoleMapping(registrationId, issuer, subject, mapping.denialReason)
             throw rejected(mapping.denialReason)
         }
         if (configuration.requireMappedRole && mapping.roles.isEmpty()) {
+            denyRoleMapping(registrationId, issuer, subject, 'no_mapped_role')
             throw rejected('no_mapped_role')
         }
 
@@ -106,6 +123,25 @@ class RundeckOidcUserService extends OidcUserService {
                 userInfo,
                 NAME_ATTRIBUTE_KEY,
                 OidcCanonicalPrincipalNames.of(issuer, subject))
+    }
+
+    /**
+     * Records a role-mapping denial before any session is created: the bounded reason reaches
+     * both the audit trail and the mapping-denied counter, never the raw group claim.
+     *
+     * @param registrationId the provider registration of the denied identity
+     * @param issuer the {@code iss} claim of the denied identity
+     * @param subject the {@code sub} claim of the denied identity
+     * @param reason the bounded denial reason code
+     */
+    private void denyRoleMapping(
+            final String registrationId,
+            final String issuer,
+            final String subject,
+            final String reason
+    ) {
+        audit.roleMappingDenied(registrationId, issuer, subject, reason)
+        metrics.recordMappingDenied(reason)
     }
 
     private static OAuth2AuthenticationException rejected(final String reason) {

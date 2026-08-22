@@ -23,6 +23,7 @@ import jakarta.servlet.ServletException
 import jakarta.servlet.http.HttpServletRequest
 import jakarta.servlet.http.HttpServletResponse
 import jakarta.servlet.http.HttpSession
+import org.rundeck.oidc.audit.OidcAuditPublisher
 import org.rundeck.oidc.config.OidcConfiguration
 import org.springframework.security.core.context.SecurityContextHolder
 import org.springframework.web.filter.OncePerRequestFilter
@@ -55,6 +56,7 @@ class OidcAbsoluteSessionTimeoutFilter extends OncePerRequestFilter {
     private final OidcConfiguration configuration
     private final OidcSessionIndex sessionIndex
     private final Clock clock
+    private final OidcAuditPublisher audit
     private final long absoluteTimeoutMillis
 
     OidcAbsoluteSessionTimeoutFilter(final OidcConfiguration configuration, final OidcSessionIndex sessionIndex) {
@@ -66,9 +68,19 @@ class OidcAbsoluteSessionTimeoutFilter extends OncePerRequestFilter {
             final OidcSessionIndex sessionIndex,
             final Clock clock
     ) {
+        this(configuration, sessionIndex, clock, OidcAuditPublisher.noop())
+    }
+
+    OidcAbsoluteSessionTimeoutFilter(
+            final OidcConfiguration configuration,
+            final OidcSessionIndex sessionIndex,
+            final Clock clock,
+            final OidcAuditPublisher audit
+    ) {
         this.configuration = Objects.requireNonNull(configuration, 'configuration')
         this.sessionIndex = Objects.requireNonNull(sessionIndex, 'sessionIndex')
         this.clock = Objects.requireNonNull(clock, 'clock')
+        this.audit = Objects.requireNonNull(audit, 'audit')
         this.absoluteTimeoutMillis = configuration.sessionAbsoluteTimeoutHours * 3600L * 1000L
     }
 
@@ -107,6 +119,7 @@ class OidcAbsoluteSessionTimeoutFilter extends OncePerRequestFilter {
         } catch (IllegalStateException ignored) {
             // Session was already invalidated concurrently; the index entry is already removed.
         }
+        audit.sessionExpired(sessionId)
         log.info('OIDC session reached its absolute timeout and was invalidated')
     }
 }

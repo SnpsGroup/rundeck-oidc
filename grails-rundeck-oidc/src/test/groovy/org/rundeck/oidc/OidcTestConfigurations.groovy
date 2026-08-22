@@ -46,6 +46,7 @@ final class OidcTestConfigurations {
                 primaryAuthenticationMode: 'native_oidc',
                 canonicalBaseUrl: 'https://ops.snpsgroup.com',
                 allowedRoles: ['rundeck-operator'],
+                audit: [hmacKeyFile: auditKeyFile().toString()],
                 network: [allowedProviderHosts: ['auth.snpsgroup.com']],
                 providers: [
                         keycloak: [
@@ -60,5 +61,17 @@ final class OidcTestConfigurations {
         ]
         values.putAll(overrides)
         OidcConfiguration.from(values, false, false, true)
+    }
+
+    /**
+     * Creates a disposable audit HMAC key file distinct from any client secret fixture.
+     *
+     * @return the path of the freshly created key file
+     */
+    static Path auditKeyFile() {
+        final Path keyFile = Files.createTempFile('oidc-test-audit-key', '.bin')
+        keyFile.toFile().deleteOnExit()
+        Files.writeString(keyFile, 'test-audit-hmac-key\n')
+        return keyFile
     }
 }
