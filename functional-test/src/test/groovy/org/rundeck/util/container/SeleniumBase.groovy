@@ -28,6 +28,8 @@ class SeleniumBase extends BaseContainer implements WebDriver, SeleniumContext {
     public static final String SELENIUM_BASIC_PROJECT = "SeleniumBasic"
     public static final String downloadFolder = System.getProperty("user.dir") + "/src/test/resources" + getSeparator() +"downloads";
     public static final boolean TEST_SELENIUM_HEADLESS_MODE = (System.getenv("TEST_SELENIUM_HEADLESS_MODE") ?: "true").toBoolean()
+    /** Comma-separated extra Chrome arguments for special stacks (e.g. ephemeral test CAs). */
+    public static final String TEST_SELENIUM_EXTRA_ARGS = System.getenv("TEST_SELENIUM_EXTRA_ARGS") ?: ""
 
     /**
      * Create a driver
@@ -61,6 +63,7 @@ class SeleniumBase extends BaseContainer implements WebDriver, SeleniumContext {
             if(TEST_SELENIUM_HEADLESS_MODE) {
                 options.addArguments("--headless=new")
             }
+            TEST_SELENIUM_EXTRA_ARGS.split(',').findAll { it.trim() }.each { options.addArguments(it.trim()) }
             _driver = new ChromeDriver(options)
         }
         return _driver

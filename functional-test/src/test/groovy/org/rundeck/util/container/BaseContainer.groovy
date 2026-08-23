@@ -24,6 +24,7 @@ import spock.lang.Specification
 
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.nio.file.attribute.PosixFileAttributeView
 import java.nio.file.attribute.PosixFilePermission
 import java.text.SimpleDateFormat
 import java.time.Duration
@@ -889,10 +890,14 @@ abstract class BaseContainer extends Specification implements ClientProvider, Wa
         keyPair.writePublicKey(publicKeyFile.absolutePath, "test private key")
         keyPair.dispose()
 
-        Set<PosixFilePermission> perms = new HashSet<>()
-        perms.add(PosixFilePermission.OWNER_READ)
-        perms.add(PosixFilePermission.OWNER_WRITE)
-        Files.setPosixFilePermissions(privateKeyFile.toPath(), perms)
+        // POSIX permission hardening only applies on filesystems that support it; on Windows
+        // test hosts the attribute view is unavailable and the keys stay with default ACLs.
+        if (Files.getFileStore(privateKeyFile.toPath()).supportsFileAttributeView(PosixFileAttributeView.class)) {
+            Set<PosixFilePermission> perms = new HashSet<>()
+            perms.add(PosixFilePermission.OWNER_READ)
+            perms.add(PosixFilePermission.OWNER_WRITE)
+            Files.setPosixFilePermissions(privateKeyFile.toPath(), perms)
+        }
     }
 
     static def copyKeyToDestinations(String tempDirPath, String keyName, List<String> destinationPaths) {

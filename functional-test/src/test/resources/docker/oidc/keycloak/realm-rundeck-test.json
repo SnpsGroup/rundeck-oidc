@@ -1,0 +1,201 @@
+{
+  "realm": "rundeck-test",
+  "displayName": "Rundeck OIDC E2E Test Realm",
+  "enabled": true,
+  "sslRequired": "all",
+  "registrationAllowed": false,
+  "registrationEmailAsUsername": false,
+  "loginWithEmailAllowed": false,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": false,
+  "editUsernameAllowed": false,
+  "bruteForceProtected": false,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 7200,
+  "ssoSessionMaxLifespan": 36000,
+  "attributes": {
+    "oidcMetadataSuspended": "false"
+  },
+  "groups": [
+    {
+      "name": "rundeck",
+      "path": "/rundeck",
+      "attributes": {},
+      "realmRoles": [],
+      "clientRoles": {},
+      "subGroups": [
+        {
+          "name": "operators",
+          "path": "/rundeck/operators",
+          "attributes": {},
+          "realmRoles": [],
+          "clientRoles": {},
+          "subGroups": []
+        },
+        {
+          "name": "admins",
+          "path": "/rundeck/admins",
+          "attributes": {},
+          "realmRoles": [],
+          "clientRoles": {},
+          "subGroups": []
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "operator1",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Ope",
+      "lastName": "Rator",
+      "email": "operator1@rundeck-test.local",
+      "attributes": {},
+      "credentials": [
+        {
+          "type": "password",
+          "value": "rd-operator1-pass",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [],
+      "clientRoles": {},
+      "groups": [
+        "/rundeck/operators"
+      ]
+    },
+    {
+      "username": "admin1",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "Adm",
+      "lastName": "Inistrator",
+      "email": "admin1@rundeck-test.local",
+      "attributes": {},
+      "credentials": [
+        {
+          "type": "password",
+          "value": "rd-admin1-pass",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [],
+      "clientRoles": {},
+      "groups": [
+        "/rundeck/admins"
+      ]
+    },
+    {
+      "username": "nogroup1",
+      "enabled": true,
+      "emailVerified": true,
+      "firstName": "No",
+      "lastName": "Groups",
+      "email": "nogroup1@rundeck-test.local",
+      "attributes": {},
+      "credentials": [
+        {
+          "type": "password",
+          "value": "rd-nogroup1-pass",
+          "temporary": false
+        }
+      ],
+      "realmRoles": [],
+      "clientRoles": {},
+      "groups": []
+    }
+  ],
+  "clients": [
+    {
+      "clientId": "rundeck-test",
+      "name": "Rundeck OIDC E2E (primary)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "clientAuthenticatorType": "client-secret",
+      "secret": "rd-oidc-test-client-secret-keycloak-9f2c4e",
+      "redirectUris": [
+        "https://localhost:4443/login/oauth2/code/*",
+        "https://localhost:4444/rundeck/login/oauth2/code/*"
+      ],
+      "webOrigins": [
+        "https://localhost:4443",
+        "https://localhost:4444"
+      ],
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "publicClient": false,
+      "frontchannelLogout": false,
+      "fullScopeAllowed": true,
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "backchannel.logout.url": "https://nginx/oidc/backchannel-logout/keycloak",
+        "backchannel.logout.session.required": "true",
+        "backchannel.logout.revoke.offline.tokens": "false",
+        "post_logout_redirect_uris": "https://localhost:4443/user/loggedout##https://localhost:4444/rundeck/user/loggedout",
+        "post.logout.redirect.uris": "https://localhost:4443/user/loggedout##https://localhost:4444/rundeck/user/loggedout"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "groups",
+            "full.path": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "rundeck-test-alt",
+      "name": "Rundeck OIDC E2E (second provider)",
+      "enabled": true,
+      "protocol": "openid-connect",
+      "clientAuthenticatorType": "client-secret",
+      "secret": "rd-oidc-test-client-secret-keycloak-alt-7b1d3a",
+      "redirectUris": [
+        "https://localhost:4443/login/oauth2/code/*",
+        "https://localhost:4444/rundeck/login/oauth2/code/*"
+      ],
+      "webOrigins": [
+        "https://localhost:4443",
+        "https://localhost:4444"
+      ],
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": true,
+      "serviceAccountsEnabled": false,
+      "publicClient": false,
+      "frontchannelLogout": false,
+      "fullScopeAllowed": true,
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "backchannel.logout.url": "https://nginx/oidc/backchannel-logout/keycloak-alt",
+        "backchannel.logout.session.required": "true",
+        "backchannel.logout.revoke.offline.tokens": "false",
+        "post_logout_redirect_uris": "https://localhost:4443/user/loggedout##https://localhost:4444/rundeck/user/loggedout",
+        "post.logout.redirect.uris": "https://localhost:4443/user/loggedout##https://localhost:4444/rundeck/user/loggedout"
+      },
+      "protocolMappers": [
+        {
+          "name": "groups",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-group-membership-mapper",
+          "consentRequired": false,
+          "config": {
+            "claim.name": "groups",
+            "full.path": "true",
+            "id.token.claim": "true",
+            "access.token.claim": "true",
+            "userinfo.token.claim": "true"
+          }
+        }
+      ]
+    }
+  ]
+}

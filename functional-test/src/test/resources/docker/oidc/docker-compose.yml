@@ -1,0 +1,94 @@
+# Ephemeral OIDC E2E stack: Keycloak 26.7 (digest-pinned) + two Rundeck
+# instances (root context and /rundeck context path) behind a TLS nginx edge.
+# Certificates under ./certs are generated per build by the
+# generateOidcTestCerts gradle task and are never committed.
+services:
+  keycloak:
+    build:
+      context: "."
+      dockerfile: Dockerfile.keycloak
+    platform: ${TEST_TARGET_PLATFORM:-linux/amd64}
+    command:
+      - start
+      - --hostname=https://host.docker.internal:8543
+      - --https-port=8443
+      - --https-key-store-file=/opt/keycloak/certs/keycloak.p12
+      - --https-key-store-password=rd-oidc-test-keystore
+      - --import-realm
+      - --health-enabled=true
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: rd-test-admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: rd-test-admin-pass
+    volumes:
+      - ./keycloak/realm-rundeck-test.json:/opt/keycloak/data/import/realm-rundeck-test.json:ro
+    ports:
+      - "8543:8443"
+
+  nginx:
+    image: nginx@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
+    platform: ${TEST_TARGET_PLATFORM:-linux/amd64}
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./certs/nginx.crt:/etc/nginx/oidc-certs/nginx.crt:ro
+      - ./certs/nginx.key:/etc/nginx/oidc-certs/nginx.key:ro
+    ports:
+      - "4443:443"
+      - "4444:8443"
+    depends_on:
+      - rundeck
+      - rundeck-ctx
+
+  rundeck:
+    build:
+      context: "."
+      dockerfile: Dockerfile
+      args:
+        IMAGE: ${TEST_IMAGE:-rundeck/rundeck:SNAPSHOT}
+    platform: ${TEST_TARGET_PLATFORM:-linux/amd64}
+    hostname: rundeck-oidc-server-node
+    environment:
+      RUNDECK_GRAILS_URL: ${TEST_RUNDECK_GRAILS_URL:-https://localhost:4443}
+      RUNDECK_MULTIURL_ENABLED: "true"
+      RUNDECK_TOKENS_FILE: /home/rundeck/server/config/tokens.properties
+      RUNDECK_EXEC_CMD: bash /home/rundeck/oidc-test/oidc-test-entry.sh
+      OIDC_TEST_KEYCLOAK_HEALTH_URL: https://keycloak:8443/realms/rundeck-test
+    volumes:
+      - ./rundeck/rundeck-config-oidc.groovy:/home/rundeck/server/config/rundeck-config.groovy:ro
+      - ../../tokens.properties:/home/rundeck/server/config/tokens.properties:ro
+      - ../../realm.properties:/home/rundeck/server/config/realm.properties:ro
+      - ./secrets:/home/rundeck/oidc-secrets-staging:ro
+      - ./scripts/oidc-test-entry.sh:/home/rundeck/oidc-test/oidc-test-entry.sh:ro
+    ports:
+      - "4440"
+    depends_on:
+      - keycloak
+
+  rundeck-ctx:
+    build:
+      context: "."
+      dockerfile: Dockerfile
+      args:
+        IMAGE: ${TEST_IMAGE:-rundeck/rundeck:SNAPSHOT}
+    platform: ${TEST_TARGET_PLATFORM:-linux/amd64}
+    hostname: rundeck-oidc-ctx-node
+    environment:
+      RUNDECK_GRAILS_URL: ${TEST_RUNDECK_GRAILS_URL_CTX:-https://localhost:4444/rundeck}
+      RUNDECK_SERVER_CONTEXTPATH: /rundeck
+      RUNDECK_MULTIURL_ENABLED: "true"
+      RUNDECK_TOKENS_FILE: /home/rundeck/server/config/tokens.properties
+      RUNDECK_EXEC_CMD: bash /home/rundeck/oidc-test/oidc-test-entry.sh
+      OIDC_TEST_KEYCLOAK_HEALTH_URL: https://keycloak:8443/realms/rundeck-test
+    volumes:
+      - ./rundeck/rundeck-config-oidc-ctx.groovy:/home/rundeck/server/config/rundeck-config.groovy:ro
+      - ../../tokens.properties:/home/rundeck/server/config/tokens.properties:ro
+      - ../../realm.properties:/home/rundeck/server/config/realm.properties:ro
+      - ./secrets:/home/rundeck/oidc-secrets-staging:ro
+      - ./scripts/oidc-test-entry.sh:/home/rundeck/oidc-test/oidc-test-entry.sh:ro
+    ports:
+      - "4440"
+    depends_on:
+      - keycloak
+
+networks:
+  default:
+    name: rundeck-oidc-network

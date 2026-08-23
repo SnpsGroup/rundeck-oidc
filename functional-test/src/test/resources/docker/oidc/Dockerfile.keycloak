@@ -1,0 +1,23 @@
+# Keycloak 26.7 pinned by digest (matches the production major.minor line).
+# Serves HTTPS with the ephemeral test certificate and trusts the ephemeral
+# CA so back-channel logout posts to the nginx TLS edge succeed.
+FROM quay.io/keycloak/keycloak@sha256:831330513f55695572286e521f94fcd3c7e285250ed5b848090265a33192f669
+
+# The base image runs as the unprivileged keycloak user (uid 1000); the CA
+# import into the JRE truststore needs root.
+USER root
+
+COPY certs/keycloak.p12 /opt/keycloak/certs/keycloak.p12
+COPY certs/ca.crt /tmp/rundeck-oidc-test-ca.crt
+
+RUN chmod 0644 /opt/keycloak/certs/keycloak.p12 && \
+    JAVA_BIN="$(readlink -f "$(command -v java)")" && \
+    JAVA_HOME="$(dirname "$(dirname "${JAVA_BIN}")")" && \
+    keytool -importcert -noprompt -trustcacerts \
+        -alias rundeck-oidc-test-ca \
+        -file /tmp/rundeck-oidc-test-ca.crt \
+        -keystore "${JAVA_HOME}/lib/security/cacerts" \
+        -storepass changeit && \
+    rm -f /tmp/rundeck-oidc-test-ca.crt
+
+USER 1000

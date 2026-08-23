@@ -68,6 +68,13 @@ dependencies {
     testImplementation "io.micrometer:micrometer-core"
     testImplementation "org.springframework.boot:spring-boot-actuator"
     testRuntimeOnly "jakarta.servlet:jakarta.servlet-api:${jakartaServletVersion}"
+    // Protocol-level adversarial suite: a programmable OpenID Provider built on the JDK HTTP
+    // server with ephemeral keys; spring-test supplies the servlet mocks driving the callback
+    // filter.
+    integrationTestImplementation "org.spockframework:spock-core:${spockVersion}"
+    integrationTestImplementation "org.springframework:spring-test"
+    // RestTemplate inside the OAuth2 client needs a JSON converter to parse IdP responses.
+    integrationTestImplementation "com.fasterxml.jackson.core:jackson-databind"
 }
 
 tasks.withType(Test) {

@@ -181,3 +181,52 @@ task ldapTest(type: Test){
     systemProperty('spock.configuration', 'spock-configs/IncludeLdapTestsConfig.groovy')
     description = "Run Rundeck OSS LDAP Tests"
 }
+
+// Digest-pinned nginx (alpine) reused as the openssl tooling image that generates the ephemeral
+// test CA; the same digest is used for the TLS edge service in the OIDC compose stack.
+def nginxOidcTestImage = "nginx@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236"
+
+// Generates the throwaway CA, the Keycloak server certificate and the nginx edge certificate into
+// the processed test resources so the compose build contexts can pick them up. The key material
+// is created fresh on every build and is never committed: it only protects the ephemeral docker
+// network of the OIDC E2E suite.
+tasks.register('generateOidcTestCerts') {
+    description = 'Generates the ephemeral CA and TLS certificates for the OIDC E2E compose stack.'
+    group = 'verification'
+    dependsOn tasks.named('processTestResources')
+    def generatorScript = file('src/test/resources/docker/oidc/scripts/generate-oidc-test-certs.sh')
+    def certsDir = layout.buildDirectory.dir('resources/test/docker/oidc/certs')
+    inputs.file(generatorScript)
+    outputs.dir(certsDir)
+    doLast {
+        def target = certsDir.get().asFile
+        target.mkdirs()
+        exec {
+            // The nginx alpine image ships the TLS libraries but not the openssl CLI; install it
+            // ephemerally inside the container before generating the throwaway material.
+            commandLine 'docker', 'run', '--rm',
+                    '-v', "${target.absolutePath}:/certs",
+                    '-v', "${generatorScript.absolutePath}:/generate.sh:ro",
+                    nginxOidcTestImage, 'sh', '-c', 'apk add --no-cache openssl >/dev/null && sh /generate.sh'
+        }
+    }
+}
+
+task oidcTest(type: Test) {
+    // Build the exact OCI image of the Rundeck under test (WAR of this tree) instead of assuming
+    // rundeck/rundeck:SNAPSHOT already exists locally.
+    dependsOn ':rundeckapp:bootWar'
+    dependsOn ':docker:officialBuild'
+    dependsOn tasks.named('generateOidcTestCerts')
+    useJUnitPlatform()
+    // Grails 7: Force sequential execution to prevent Docker Compose port conflicts
+    maxParallelForks = 1
+    systemProperty('TEST_IMAGE', 'rundeck/rundeck:SNAPSHOT')
+    systemProperty('COMPOSE_PATH', 'docker/oidc/docker-compose.yml')
+    systemProperty('spock.configuration', 'spock-configs/IncludeOidcTestsConfig.groovy')
+    // grails.serverURL / canonical links point at the TLS edge in front of Rundeck.
+    environment 'TEST_RUNDECK_GRAILS_URL', 'https://localhost:4443'
+    // The browser must accept the ephemeral test CA served by the compose TLS edge.
+    environment 'TEST_SELENIUM_EXTRA_ARGS', '--ignore-certificate-errors'
+    description = "Run Rundeck native OIDC Keycloak E2E Tests"
+}
