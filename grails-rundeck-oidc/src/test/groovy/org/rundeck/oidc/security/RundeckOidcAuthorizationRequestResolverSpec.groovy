@@ -27,6 +27,8 @@ import org.springframework.security.oauth2.core.ClientAuthenticationMethod
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest
 import spock.lang.Specification
 
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.security.SecureRandom
 
 class RundeckOidcAuthorizationRequestResolverSpec extends Specification {
@@ -54,8 +56,9 @@ class RundeckOidcAuthorizationRequestResolverSpec extends Specification {
         authorizationRequest.scopes == ['openid', 'profile'] as Set
         authorizationRequest.state
         authorizationRequest.attributes.get('nonce')
+        authorizationRequest.attributes.get('registration_id') == 'keycloak'
         authorizationRequest.attributes.containsKey('code_verifier')
-        authorizationRequest.additionalParameters['nonce']
+        authorizationRequest.additionalParameters['nonce'] == nonceHash((String) authorizationRequest.attributes.get('nonce'))
         authorizationRequest.additionalParameters['max_age'] == 28800
         authorizationRequest.additionalParameters['acr_values'] == 'urn:snps:phr'
         authorizationRequest.authorizationRequestUri.contains('response_type=code')
@@ -329,5 +332,11 @@ class RundeckOidcAuthorizationRequestResolverSpec extends Specification {
                         requiredAcr: requiredAcr
                 ]]
         ], false, false, true)
+    }
+
+    /** Mirrors the provider-side nonce validation: base64url SHA-256 of the stored attribute. */
+    private static String nonceHash(final String nonce) {
+        final MessageDigest digest = MessageDigest.getInstance('SHA-256')
+        Base64.urlEncoder.withoutPadding().encodeToString(digest.digest(nonce.getBytes(StandardCharsets.UTF_8)))
     }
 }

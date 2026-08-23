@@ -19,6 +19,7 @@ package org.rundeck.oidc
 import grails.core.GrailsApplication
 import grails.spring.BeanBuilder
 import org.grails.config.PropertySourcesConfig
+import org.springframework.beans.factory.config.RuntimeBeanReference
 import org.rundeck.oidc.security.OidcAuthenticationSuccessHandler
 import org.rundeck.oidc.security.OidcBackChannelLogoutFilter
 import org.rundeck.oidc.security.OidcLogoutSuccessHandler
@@ -71,6 +72,16 @@ class RundeckOidcGrailsPluginEnabledSpec extends Specification {
         and: 'every chain filter carries a disabled servlet registration'
         beanBuilder.getBeanDefinition('oidcAbsoluteSessionTimeoutFilterDeregistrationBean') != null
         beanBuilder.getBeanDefinition('oidcBackChannelLogoutFilterDeregistrationBean') != null
+
+        and: 'the redirect and login filters share the bounded authorization-request repository'
+        final Object redirectRepo = beanBuilder.getBeanDefinition('oidcAuthorizationRequestRedirectFilter')
+                .propertyValues.get('authorizationRequestRepository')
+        final Object loginRepo = beanBuilder.getBeanDefinition('oidcLoginAuthenticationFilter')
+                .propertyValues.get('authorizationRequestRepository')
+        redirectRepo instanceof RuntimeBeanReference
+        ((RuntimeBeanReference) redirectRepo).beanName == 'oidcAuthorizationRequestRepository'
+        loginRepo instanceof RuntimeBeanReference
+        ((RuntimeBeanReference) loginRepo).beanName == 'oidcAuthorizationRequestRepository'
     }
 
     def "a later definition of logoutSuccessHandler overrides an earlier core definition"() {

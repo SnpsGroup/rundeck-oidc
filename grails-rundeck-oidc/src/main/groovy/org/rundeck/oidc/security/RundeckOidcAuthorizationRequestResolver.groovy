@@ -26,8 +26,11 @@ import org.springframework.security.oauth2.client.registration.ClientRegistratio
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestCustomizers
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizationRequestResolver
 import org.springframework.security.oauth2.core.endpoint.OAuth2AuthorizationRequest
+import org.springframework.security.oauth2.core.endpoint.OAuth2ParameterNames
 import org.springframework.security.oauth2.core.oidc.endpoint.OidcParameterNames
 
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.Base64
 import java.util.UUID
@@ -131,13 +134,19 @@ final class RundeckOidcAuthorizationRequestResolver implements OAuth2Authorizati
         pkceCustomizer.accept(builder)
         final OAuth2AuthorizationRequest request = builder.build()
 
-        // The nonce is part of the OIDC protocol state (validated against the ID token) and of the
-        // query sent to the provider, so it is carried in attributes and additional parameters.
+        // The nonce is part of the OIDC protocol state (validated against the ID token) and of
+        // the query sent to the provider. Spring Security's authorization-code provider compares
+        // the ID token nonce against the SHA-256 hash of the stored attribute (the same scheme
+        // its own resolver uses), so the raw value stays in the attributes while the hash is the
+        // value the provider receives and echoes back in the ID token.
+        // The registration identifier travels as an attribute as well: the login filter resolves
+        // the callback's registration from it once the state has been consumed.
         final Map<String, Object> attributes = new LinkedHashMap<>(request.attributes)
         attributes.put(OidcParameterNames.NONCE, nonce)
+        attributes.put(OAuth2ParameterNames.REGISTRATION_ID, registration.registrationId)
 
         final Map<String, Object> additionalParameters = new LinkedHashMap<>(request.additionalParameters)
-        additionalParameters.put(OidcParameterNames.NONCE, nonce)
+        additionalParameters.put(OidcParameterNames.NONCE, nonceHash(nonce))
         if (configuration.maximumAuthenticationAgeSeconds > 0) {
             additionalParameters.put(MAX_AGE_PARAMETER, configuration.maximumAuthenticationAgeSeconds)
         }
@@ -181,5 +190,18 @@ final class RundeckOidcAuthorizationRequestResolver implements OAuth2Authorizati
         final byte[] bytes = new byte[RANDOM_VALUE_BYTES]
         secureRandom.nextBytes(bytes)
         return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes)
+    }
+
+    /**
+     * Hashes the nonce attribute exactly the way the OIDC authorization-code provider does when
+     * it validates the ID token nonce, so the provider echoes a value it can later match.
+     *
+     * @param nonce the raw nonce kept in the authorization request attributes
+     * @return the base64url-encoded SHA-256 hash sent to the provider
+     */
+    private static String nonceHash(final String nonce) {
+        final MessageDigest digest = MessageDigest.getInstance('SHA-256')
+        return Base64.getUrlEncoder().withoutPadding()
+                .encodeToString(digest.digest(nonce.getBytes(StandardCharsets.UTF_8)))
     }
 }

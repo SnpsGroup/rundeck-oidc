@@ -35,6 +35,7 @@ import org.rundeck.oidc.security.OidcClientRegistrationRepositoryFactoryBean
 import org.rundeck.oidc.security.OidcLocalAuthenticationBlockFilter
 import org.rundeck.oidc.security.OidcLoginAuthenticationFilterFactoryBean
 import org.rundeck.oidc.security.OidcLogoutSuccessHandler
+import org.rundeck.oidc.security.OidcSanitizingRequestCache
 import org.rundeck.oidc.security.RundeckOidcAuthorizationRequestResolver
 import org.rundeck.oidc.security.RundeckOidcUserService
 import org.rundeck.oidc.security.BoundedOidcAuthorizationRequestRepository
@@ -153,6 +154,10 @@ class RundeckOidcGrailsPlugin extends Plugin {
                 metrics = ref('oidcMetrics')
             }
             oidcLogoutReplayCache(OidcLogoutReplayCache, ref('rundeckOidcConfiguration'))
+            // Saved requests are written by the core exception-translation filter using the
+            // client-supplied Host header; the sanitizing cache filters what may be replayed
+            // after login so a forged host can never become the post-login redirect target.
+            oidcSanitizingRequestCache(OidcSanitizingRequestCache, ref('rundeckOidcConfiguration'))
             oidcAuthenticationSuccessHandler(
                     OidcAuthenticationSuccessHandler,
                     ref('rundeckOidcConfiguration'),
@@ -161,6 +166,7 @@ class RundeckOidcGrailsPlugin extends Plugin {
                     ref('oidcAuditPublisher'),
                     ref('oidcMetrics')
             ) {
+                requestCache = ref('oidcSanitizingRequestCache')
                 defaultTargetUrl = '/'
             }
             oidcAuthenticationFailureHandler(
@@ -181,7 +187,12 @@ class RundeckOidcGrailsPlugin extends Plugin {
             oidcAuthorizationRequestRedirectFilter(
                     OAuth2AuthorizationRequestRedirectFilter,
                     ref('oidcAuthorizationRequestResolver')
-            )
+            ) {
+                // The bounded repository must be shared with the login filter: the redirect
+                // filter stores the authorization request under the state the callback later
+                // consumes, and a per-filter default repository would lose it.
+                authorizationRequestRepository = ref('oidcAuthorizationRequestRepository')
+            }
             oidcLocalAuthenticationBlockFilter(OidcLocalAuthenticationBlockFilter)
             oidcAbsoluteSessionTimeoutFilter(
                     OidcAbsoluteSessionTimeoutFilter,
