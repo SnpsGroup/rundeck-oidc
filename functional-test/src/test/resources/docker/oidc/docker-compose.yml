@@ -8,6 +8,8 @@ services:
       context: "."
       dockerfile: Dockerfile.keycloak
     platform: ${TEST_TARGET_PLATFORM:-linux/amd64}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     command:
       - start
       - --hostname=https://host.docker.internal:8543
@@ -27,6 +29,8 @@ services:
   nginx:
     image: nginx@sha256:a8b39bd9cf0f83869a2162827a0caf6137ddf759d50a171451b335cecc87d236
     platform: ${TEST_TARGET_PLATFORM:-linux/amd64}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     volumes:
       - ./nginx/nginx.conf:/etc/nginx/nginx.conf:ro
       - ./certs/nginx.crt:/etc/nginx/oidc-certs/nginx.crt:ro
@@ -45,6 +49,8 @@ services:
       args:
         IMAGE: ${TEST_IMAGE:-rundeck/rundeck:SNAPSHOT}
     platform: ${TEST_TARGET_PLATFORM:-linux/amd64}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     hostname: rundeck-oidc-server-node
     environment:
       RUNDECK_GRAILS_URL: ${TEST_RUNDECK_GRAILS_URL:-https://localhost:4443}
@@ -70,6 +76,8 @@ services:
       args:
         IMAGE: ${TEST_IMAGE:-rundeck/rundeck:SNAPSHOT}
     platform: ${TEST_TARGET_PLATFORM:-linux/amd64}
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     hostname: rundeck-oidc-ctx-node
     environment:
       RUNDECK_GRAILS_URL: ${TEST_RUNDECK_GRAILS_URL_CTX:-https://localhost:4444/rundeck}
