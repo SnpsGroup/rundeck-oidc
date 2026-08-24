@@ -52,7 +52,9 @@ class RdComposeContainer extends ComposeContainer implements ClientProvider {
             throw new IllegalArgumentException("Context path must start with /")
         }
         withLocalCompose(USE_LOCAL_DOCKER_COMPOSE)
-        withExposedService(DEFAULT_SERVICE_TO_EXPOSE, DEFAULT_PORT, Wait.forListeningPort().withStartupTimeout(Duration.ofSeconds(600)))
+        // Slow hosts (shared laptops, WSL2 daemons, cold disks) may need well over the
+        // historical 10 minutes for the IdP-first boot plus Grails startup.
+        withExposedService(DEFAULT_SERVICE_TO_EXPOSE, DEFAULT_PORT, Wait.forListeningPort().withStartupTimeout(Duration.ofSeconds(900)))
         withEnv("TEST_IMAGE", RUNDECK_IMAGE)
         withEnv("LICENSE_LOCATION", LICENSE_LOCATION)
         withEnv("TEST_RUNDECK_GRAILS_URL", rundeckUrl)
@@ -61,7 +63,7 @@ class RdComposeContainer extends ComposeContainer implements ClientProvider {
         withLogConsumer(DEFAULT_SERVICE_TO_EXPOSE, new Slf4jLogConsumer(log))
         waitingFor(DEFAULT_SERVICE_TO_EXPOSE,
             Wait.forLogMessage(".*Grails application running at.*", 1)
-                .withStartupTimeout(Duration.ofMinutes(10))
+                .withStartupTimeout(Duration.ofMinutes(20))
         )
 
     }
