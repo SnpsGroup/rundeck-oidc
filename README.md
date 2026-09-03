@@ -1,3 +1,23 @@
+> ## Unofficial fork
+>
+> This repository is **`SnpsGroup/rundeck-oidc`**, a fork of Rundeck OSS maintained by SnpsGroup
+> to add a native OpenID Connect authentication extension. **It is not an official Rundeck
+> distribution and is not supported by Rundeck or PagerDuty.** Do not report issues with this
+> fork to the upstream project.
+>
+> - Upstream baseline: `v6.1.0` (`660dce23aca2697e16e4590c5d84e3f70c5a2632`)
+> - Fork custody and update policy: [`FORK.md`](FORK.md), [`docs/fork/UPGRADE.md`](docs/fork/UPGRADE.md)
+> - OIDC operations: [configuration](docs/operations/native-oidc-configuration.md) ·
+>   [runbook](docs/operations/native-oidc-runbook.md) ·
+>   [threat model](docs/security/native-oidc-threat-model.md)
+>
+> The extension is disabled by default; with `rundeck.security.oidc.enabled=false` the build
+> behaves exactly as upstream. Rundeck remains licensed under Apache-2.0; the upstream `NOTICE`
+> and attribution are preserved, and the Rundeck name and logo are not used as the identity of
+> this fork.
+>
+> Releases are tagged `adaptive-<upstream-version>-oidc.<revision>`, never `v*`.
+
 <p align="center">
 <a href="https://www.rundeck.com">
   <picture>
@@ -24,6 +44,14 @@
 </div>
 
 <br />
+
+> **Unofficial fork notice.** This repository is `SnpsGroup/rundeck-oidc`, a fork of
+> [rundeck/rundeck](https://github.com/rundeck/rundeck) maintained by SnpsGroup to add a native
+> OpenID Connect extension. It is not an official Rundeck or PagerDuty distribution and is not
+> endorsed by them. The upstream Apache-2.0 licence, `NOTICE` and attribution are preserved; the
+> Rundeck name and logo above identify the upstream project, not this fork. See [FORK.md](FORK.md),
+> [docs/operations/native-oidc-configuration.md](docs/operations/native-oidc-configuration.md)
+> and [docs/fork/UPGRADE.md](docs/fork/UPGRADE.md). The extension is disabled by default.
 
 Rundeck by PagerDuty is an open source runbook automation service with a web console, command line tools and a WebAPI. It lets you easily standardize tasks to improve operational quality by deploying automation across a set of nodes.
 
