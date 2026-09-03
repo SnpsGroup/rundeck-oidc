@@ -1,0 +1,21 @@
+// Init script used to (re)generate gradle/verification-metadata.xml.
+// It resolves every resolvable configuration of every project so that the written
+// checksums cover the build, test, coverage and packaging classpaths, not only the
+// configurations touched by a single task graph.
+//
+//   ./gradlew --no-daemon -I gradle/resolve-all-dependencies.init.gradle \
+//       --write-verification-metadata sha256 resolveAllDependencies
+allprojects {
+    tasks.register('resolveAllDependencies') {
+        description = 'Resolves every resolvable configuration (dependency verification bootstrap).'
+        doLast {
+            configurations.matching { it.canBeResolved }.each { configuration ->
+                try {
+                    configuration.resolvedConfiguration.lenientConfiguration.files
+                } catch (Exception e) {
+                    logger.warn("resolveAllDependencies: skipped ${project.path}:${configuration.name}: ${e.message}")
+                }
+            }
+        }
+    }
+}

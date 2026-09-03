@@ -1,0 +1,92 @@
+# Watches the upstream Rundeck repository for new release tags. The fork never merges upstream
+# continuously: each update starts from a new tag and replays the OIDC commit series with
+# `git cherry-pick -x` (plan section 10). This workflow only reports; it changes no code.
+name: Upstream watch
+
+on:
+  schedule:
+    - cron: "0 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    name: Report new upstream tags
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the pinned baseline with upstream releases
+        id: compare
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          base="$(grep -oP '(?<=\*\*Pinned release:\*\* `)[^`]+' docs/fork/UPSTREAM_BASE.md)"
+          echo "pinned baseline: ${base}"
+
+          # Newest first; keep only plain vX.Y.Z release tags.
+          mapfile -t tags < <(
+            gh api repos/rundeck/rundeck/tags --paginate --jq '.[].name' \
+              | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+              | sort -V -r
+          )
+          newer=()
+          for tag in "${tags[@]}"; do
+            [[ "${tag}" == "${base}" ]] && break
+            newer+=("${tag}")
+          done
+
+          if [[ ${#newer[@]} -eq 0 ]]; then
+            echo "up to date with ${base}"
+            echo "newer=" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          printf 'newer upstream tags: %s\n' "${newer[*]}"
+          {
+            echo "newer<<EOF"
+            printf '%s\n' "${newer[@]}"
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+          echo "latest=${newer[0]}" >> "$GITHUB_OUTPUT"
+          echo "base=${base}" >> "$GITHUB_OUTPUT"
+
+      - name: Open or update the upgrade tracking issue
+        if: steps.compare.outputs.newer != ''
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NEWER: ${{ steps.compare.outputs.newer }}
+          LATEST: ${{ steps.compare.outputs.latest }}
+          BASE: ${{ steps.compare.outputs.base }}
+        run: |
+          set -euo pipefail
+          title="Upstream release ${LATEST} available (fork pinned at ${BASE})"
+          existing="$(gh issue list --repo "${GITHUB_REPOSITORY}" --state open \
+            --search "in:title Upstream release ${LATEST}" --json number --jq '.[0].number // empty')"
+          if [[ -n "${existing}" ]]; then
+            echo "issue #${existing} already tracks ${LATEST}"
+            exit 0
+          fi
+          body="$(mktemp)"
+          {
+            printf 'New upstream tags since `%s`:\n\n' "${BASE}"
+            while IFS= read -r tag; do
+              [[ -n "${tag}" ]] && printf -- '- `%s`\n' "${tag}"
+            done <<<"${NEWER}"
+            printf '\nUpgrade procedure: `docs/fork/UPGRADE.md` and section 10 of the OIDC plan.\n'
+            printf 'Do not merge `upstream/main`; branch from the new tag and cherry-pick the OIDC series.\n\n'
+            printf 'Review these composition hotspots by hand before accepting the replay:\n\n'
+            printf -- '- `settings.gradle`\n- `rundeckapp/build.gradle`\n'
+            printf -- '- `rundeckapp/grails-app/conf/application.groovy`\n'
+            printf -- '- `rundeckapp/grails-app/conf/application.yml`\n'
+            printf -- '- `rundeckapp/grails-app/init/rundeckapp/BootStrap.groovy`\n'
+          } > "${body}"
+          gh issue create --repo "${GITHUB_REPOSITORY}" --title "${title}" --body-file "${body}"

@@ -1,0 +1,256 @@
+# Fork release. Triggered by an `adaptive-<upstream>-oidc.<revision>` tag, never by `v*`, so it
+# cannot collide with upstream release automation. The job produces a single build and promotes
+# it by digest and checksum: WAR, Debian package, OCI image, SHA-256 manifest, CycloneDX and
+# SPDX SBOMs, build provenance and keyless Sigstore signatures.
+#
+# Reproducibility is deliberately not claimed for this release: upstream embeds build timestamps
+# and does not normalise every archive (plan section 7, Task 14 step 3).
+name: Release fork
+
+on:
+  push:
+    tags:
+      - 'adaptive-*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Existing adaptive-* tag to build'
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  OCI_IMAGE: ghcr.io/snpsgroup/rundeck-oidc
+  GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4g
+
+jobs:
+  release:
+    name: Build, sign and publish
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    permissions:
+      contents: write        # create the GitHub Release
+      packages: write        # push the OCI image to GHCR
+      id-token: write        # keyless Sigstore signing and provenance
+      attestations: write    # build provenance attestation
+    steps:
+      - name: Resolve and validate the release tag
+        id: version
+        env:
+          RAW_TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ ! "${RAW_TAG}" =~ ^adaptive-([0-9]+\.[0-9]+\.[0-9]+-oidc\.[0-9]+)$ ]]; then
+            echo "::error::tag '${RAW_TAG}' does not match ^adaptive-(<major>.<minor>.<patch>-oidc.<revision>)$"
+            exit 1
+          fi
+          echo "tag=${RAW_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${BASH_REMATCH[1]}" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.version.outputs.tag }}
+          # Gitlink pin only: the packaging submodule must be the exact recorded commit, never
+          # whatever its branch currently points at.
+          submodules: recursive
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Set up Gradle with wrapper validation
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        with:
+          validate-wrappers: true
+          cache-read-only: true
+
+      - name: Enforce the core allow-list
+        run: .github/scripts/check-core-allowlist.sh v6.1.0
+
+      - name: Install packaging tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get -y --no-install-recommends install dpkg dpkg-sig rpm xmlstarlet
+
+      # One build produces every artifact below. Nothing is rebuilt for promotion.
+      - name: Build the release
+        env:
+          SNPS_BUILD_NUGET_APIKEY_PROGET: ${{ secrets.SNPS_BUILD_NUGET_APIKEY_PROGET }}
+        run: |
+          ./gradlew --no-daemon \
+            -PadaptiveReleaseVersion=${{ steps.version.outputs.version }} \
+            build -x check
+
+      - name: Collect the WAR
+        id: war
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          war="$(./gradlew --no-daemon -q -PadaptiveReleaseVersion=${{ steps.version.outputs.version }} printBootWarPath | tail -1)"
+          cp "${war}" artifacts/
+          echo "name=$(basename "${war}")" >> "$GITHUB_OUTPUT"
+
+      - name: Build the Debian package
+        run: |
+          set -euo pipefail
+          mkdir -p packaging/packaging/artifacts
+          cp artifacts/${{ steps.war.outputs.name }} packaging/packaging/artifacts/
+          cd packaging/packaging
+          ./gradlew --no-daemon -PlibsDir=../lib -PpackageRelease=1 clean packageArtifacts
+          cd -
+          cp packaging/packaging/build/distributions/*.deb artifacts/
+
+      - name: Build the OCI image
+        run: |
+          ./gradlew --no-daemon \
+            -PadaptiveReleaseVersion=${{ steps.version.outputs.version }} \
+            -PdockerRepository=${OCI_IMAGE} \
+            -PdockerTags=${{ steps.version.outputs.version }} \
+            docker:officialBuild
+
+      # A SNAPSHOT anywhere means the version adapter did not take effect and the artifacts are
+      # not the release they claim to be.
+      - name: Reject SNAPSHOT or divergent versions
+        run: |
+          set -euo pipefail
+          version='${{ steps.version.outputs.version }}'
+          status=0
+          for file in artifacts/*; do
+            name="$(basename "${file}")"
+            if [[ "${name}" == *SNAPSHOT* ]]; then
+              echo "::error::artifact ${name} carries a SNAPSHOT version"
+              status=1
+            fi
+            if [[ "${name}" != *"${version%%-oidc.*}"* ]]; then
+              echo "::error::artifact ${name} does not carry the release version ${version}"
+              status=1
+            fi
+          done
+          labels="$(docker image inspect "${OCI_IMAGE}:${version}" --format '{{json .Config.Labels}}')"
+          echo "OCI labels: ${labels}"
+          if grep -q 'SNAPSHOT' <<<"${labels}"; then
+            echo "::error::the OCI image labels carry a SNAPSHOT version"
+            status=1
+          fi
+          if ! grep -q "${version}" <<<"${labels}"; then
+            echo "::error::the OCI image labels do not carry the release version ${version}"
+            status=1
+          fi
+          exit "${status}"
+
+      - name: Log in to GHCR
+        uses: docker/login-action@dbcb813823bdd20940b903addbd779551569679f # v4.6.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push the OCI image and capture its digest
+        id: oci
+        run: |
+          set -euo pipefail
+          version='${{ steps.version.outputs.version }}'
+          docker push "${OCI_IMAGE}:${version}"
+          digest="$(docker buildx imagetools inspect "${OCI_IMAGE}:${version}" --format '{{json .Manifest.Digest}}' | tr -d '"')"
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "image=${OCI_IMAGE}@${digest}" >> "$GITHUB_OUTPUT"
+
+      - name: Generate the CycloneDX SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: ${{ steps.oci.outputs.image }}
+          format: cyclonedx-json
+          output-file: artifacts/sbom.cyclonedx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Generate the SPDX SBOM
+        uses: anchore/sbom-action@3ad7283483fc7af8ff2b4ea19663c2d5ca935e26 # v0.24.2
+        with:
+          image: ${{ steps.oci.outputs.image }}
+          format: spdx-json
+          output-file: artifacts/sbom.spdx.json
+          upload-artifact: false
+          upload-release-assets: false
+
+      - name: Scan the release image
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: image
+          image-ref: ${{ steps.oci.outputs.image }}
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+
+      - name: Write the SHA-256 manifest
+        run: |
+          set -euo pipefail
+          cd artifacts
+          sha256sum -- * > SHA256SUMS
+          cat SHA256SUMS
+          cd -
+          {
+            echo "image: ${{ steps.oci.outputs.image }}"
+            echo "source: ${{ github.sha }}"
+            echo "tag: ${{ steps.version.outputs.tag }}"
+          } > artifacts/PROMOTION
+
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
+
+      - name: Sign the image and the checksum manifest (keyless)
+        env:
+          COSIGN_YES: 'true'
+        run: |
+          set -euo pipefail
+          cosign sign --recursive '${{ steps.oci.outputs.image }}'
+          cosign sign-blob --bundle artifacts/SHA256SUMS.cosign.bundle artifacts/SHA256SUMS
+
+      - name: Attest the build provenance of the image
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.OCI_IMAGE }}
+          subject-digest: ${{ steps.oci.outputs.digest }}
+          push-to-registry: true
+
+      - name: Attest the build provenance of the packages
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            artifacts/*.war
+            artifacts/*.deb
+
+      - name: Publish the GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          notes="$(mktemp)"
+          {
+            echo "Unofficial SnpsGroup fork of Rundeck OSS with the native OIDC extension."
+            echo
+            echo "- Upstream baseline: \`v6.1.0\` (\`660dce23aca2697e16e4590c5d84e3f70c5a2632\`)"
+            echo "- Source commit: \`${{ github.sha }}\`"
+            echo "- OCI image: \`${{ steps.oci.outputs.image }}\`"
+            echo
+            echo "Artifacts are checksummed in \`SHA256SUMS\`, signed keyless with Sigstore and"
+            echo "accompanied by CycloneDX and SPDX SBOMs plus build provenance attestations."
+            echo "Reproducible builds are not claimed for this release."
+          } > "${notes}"
+          gh release create '${{ steps.version.outputs.tag }}' \
+            --repo '${{ github.repository }}' \
+            --title '${{ steps.version.outputs.tag }}' \
+            --notes-file "${notes}" \
+            artifacts/*

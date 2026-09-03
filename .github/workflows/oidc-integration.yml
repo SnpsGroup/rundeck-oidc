@@ -1,0 +1,96 @@
+# Native OIDC end-to-end suite: builds the exact OCI image of this tree and runs the Keycloak
+# journeys from the plan against it. It is separated from ci.yml because it needs Docker, a
+# browser and roughly a full build, and is therefore not a fast per-commit gate.
+name: OIDC integration
+
+on:
+  pull_request:
+    paths:
+      - 'grails-rundeck-oidc/**'
+      - 'functional-test/**'
+      - 'rundeckapp/grails-app/conf/application.groovy'
+      - 'rundeckapp/grails-app/conf/application.yml'
+      - 'rundeckapp/grails-app/init/rundeckapp/BootStrap.groovy'
+      - 'settings.gradle'
+      - '.github/workflows/oidc-integration.yml'
+  push:
+    branches:
+      - 'adaptive/oidc/**'
+  workflow_dispatch:
+  workflow_call: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: oidc-integration-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4g
+
+jobs:
+  oidc-e2e:
+    name: Keycloak E2E
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Set up Gradle with wrapper validation
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        with:
+          validate-wrappers: true
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      # The protocol suite runs against an in-process programmable OpenID Provider with
+      # ephemeral keys; it needs no container and fails fast before the E2E stack is built.
+      - name: Run the OIDC protocol suite
+        run: ./gradlew --no-daemon :grails-rundeck-oidc:integrationTest
+
+      # oidcTest itself depends on :rundeckapp:bootWar, :docker:officialBuild and the ephemeral
+      # certificate generation, so the image under test is always built from this commit.
+      - name: Run the Keycloak E2E journeys
+        env:
+          SNPS_BUILD_NUGET_APIKEY_PROGET: ${{ secrets.SNPS_BUILD_NUGET_APIKEY_PROGET }}
+        run: ./gradlew --no-daemon :functional-test:oidcTest --info
+
+      - name: Upload the test reports
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: oidc-e2e-results
+          path: |
+            functional-test/build/reports
+            functional-test/build/test-results
+            grails-rundeck-oidc/build/test-results/integrationTest
+          if-no-files-found: ignore
+
+      # The compose stack declares the fixed network name rundeck-oidc-network, so its survival
+      # is the reliable signal that teardown did not complete.
+      - name: Assert full teardown
+        if: always()
+        run: |
+          set -euo pipefail
+          network="$(docker network ls --filter 'name=rundeck-oidc-network' --format '{{.Name}}' || true)"
+          if [[ -n "${network}" ]]; then
+            echo "::error::the OIDC compose network survived the test run: ${network}"
+            docker ps -a --filter "network=${network}" --format '{{.Names}} {{.Status}}' || true
+            exit 1
+          fi
+          echo "no OIDC compose network left behind"

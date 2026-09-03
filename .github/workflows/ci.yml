@@ -1,0 +1,188 @@
+# Fork CI (SnpsGroup/rundeck-oidc). Runs on pull requests and on pushes to the maintained
+# branch. Every Action is pinned by commit SHA, permissions default to read-only, and no
+# repository secret is exposed to pull request code: `pull_request` (never
+# `pull_request_target`) runs fork code with a read-only token and no secret context.
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches:
+      - 'adaptive/oidc/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  # The upstream baseline the fork is rebased on; the core allow-list gate diffs against it.
+  UPSTREAM_BASE_TAG: v6.1.0
+  GRADLE_OPTS: -Dorg.gradle.jvmargs=-Xmx4g
+
+jobs:
+  core-allowlist:
+    name: Core allow-list gate
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch the upstream baseline tag
+        run: git fetch --no-tags origin "refs/tags/${UPSTREAM_BASE_TAG}:refs/tags/${UPSTREAM_BASE_TAG}" || true
+
+      - name: Enforce the allow-list and line budget
+        run: .github/scripts/check-core-allowlist.sh "${UPSTREAM_BASE_TAG}"
+
+  secret-scan:
+    name: Gitleaks
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # The container is pinned by digest; the upstream Action requires a licence key for
+      # organisation repositories and offers no benefit over invoking the scanner directly.
+      - name: Scan history for secrets
+        run: |
+          docker run --rm -v "${PWD}:/repo" \
+            ghcr.io/gitleaks/gitleaks:v8.30.1@sha256:c00b6bd0aeb3071cbcb79009cb16a60dd9e0a7c60e2be9ab65d25e6bc8abbb7f \
+            git /repo --config /repo/.gitleaks.toml --redact --no-banner --exit-code 1
+
+  filesystem-scan:
+    name: Trivy filesystem
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # Blocking gate: CRITICAL only, matching the CVSS >= 8 policy already enforced by the
+      # OWASP Dependency Check plugin and the release image scan. Secrets are covered by the
+      # gitleaks job, so the secret scanner is not duplicated here.
+      - name: Fail on critical vulnerabilities
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scanners: vuln
+          severity: CRITICAL
+          ignore-unfixed: true
+          exit-code: '1'
+          timeout: 30m
+          skip-dirs: 'packaging/packaging,build,**/node_modules,**/build'
+
+      # Reporting only. As of the v6.1.0 baseline the tree carries 44 fixable HIGH findings in
+      # upstream npm lockfiles and Python tooling, none introduced by the fork. Failing on HIGH
+      # would make CI red on inherited debt instead of on fork regressions; the findings are
+      # tracked through Renovate and the daily dependency check.
+      - name: Report high vulnerabilities
+        if: always()
+        uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25 # v0.36.0
+        with:
+          scan-type: fs
+          scanners: vuln
+          severity: HIGH
+          ignore-unfixed: true
+          exit-code: '0'
+          timeout: 30m
+          skip-dirs: 'packaging/packaging,build,**/node_modules,**/build'
+
+  oidc-module:
+    name: OIDC module check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle with wrapper validation
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        with:
+          validate-wrappers: true
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      # `check` already depends on jacocoTestCoverageVerification and scanTestLogs; the
+      # verification task is named again so a regression in that wiring fails loudly here.
+      - name: Run module unit, integration, coverage and log-scan gates
+        run: |
+          ./gradlew --no-daemon :grails-rundeck-oidc:check \
+            :grails-rundeck-oidc:jacocoTestCoverageVerification
+
+      - name: Upload the coverage report
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: oidc-coverage
+          path: grails-rundeck-oidc/build/reports/jacoco
+          if-no-files-found: warn
+
+      - name: Upload the test reports
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: oidc-test-results
+          path: grails-rundeck-oidc/build/test-results
+          if-no-files-found: ignore
+
+  build:
+    name: Full build and check
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Set up Java 17
+        uses: actions/setup-java@dd06d9cba3e5552c54d9f8ea23572deb30010f7c # v6.0.0
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Node
+        uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Set up Gradle with wrapper validation
+        uses: gradle/actions/setup-gradle@9c971963bec38e04b3d30dcc455b5382be2fdbfb # v6.3.0
+        with:
+          validate-wrappers: true
+          cache-read-only: ${{ github.event_name == 'pull_request' }}
+
+      - name: Run the aggregate check
+        env:
+          SNPS_BUILD_NUGET_APIKEY_PROGET: ${{ secrets.SNPS_BUILD_NUGET_APIKEY_PROGET }}
+        run: ./gradlew --no-daemon check
+
+      - name: Assemble the distribution artifacts
+        env:
+          SNPS_BUILD_NUGET_APIKEY_PROGET: ${{ secrets.SNPS_BUILD_NUGET_APIKEY_PROGET }}
+        run: ./gradlew --no-daemon build -x check
+
+      - name: Upload the test reports
+        if: failure()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: build-test-results
+          path: '**/build/test-results/**/*.xml'
+          if-no-files-found: ignore

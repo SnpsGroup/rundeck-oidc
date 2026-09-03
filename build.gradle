@@ -105,6 +105,8 @@ file("version.properties").withInputStream { versionProps.load(it) }
 // Check if building from a tag
 def gitTag = System.getenv('CIRCLE_TAG') ?: ''
 def isTagBuild = gitTag && gitTag.startsWith('v')
+def adaptiveReleaseVersion = findProperty('adaptiveReleaseVersion')?.toString()
+def isAdaptiveRelease = adaptiveReleaseVersion != null
 
 def vVersion, vNum, vTag, vDate
 
@@ -128,6 +130,19 @@ if (isTagBuild) {
     } else {
         throw new GradleException("Unable to parse version from tag [${gitTag}]!")
     }
+} else if (isAdaptiveRelease) {
+    // Fork distribution adapter (SnpsGroup/rundeck-oidc). Not part of the OIDC functional patch:
+    // release-fork.yml passes -PadaptiveReleaseVersion=<upstream>-oidc.<revision> from the
+    // adaptive-* tag and the build must resolve exactly that version, never a SNAPSHOT.
+    def matcher = adaptiveReleaseVersion =~ /^(?<vNum>\d+\.\d+\.\d+)-oidc\.(?<rev>\d+)$/
+    if (!matcher.matches()) {
+        throw new GradleException("Invalid adaptiveReleaseVersion [${adaptiveReleaseVersion}]: expected <major>.<minor>.<patch>-oidc.<revision>")
+    }
+    vNum = ext.vNum = matcher.group('vNum')
+    vTag = ext.vTag = "oidc${matcher.group('rev')}".toString()
+    vDate = ext.vDate = new Date().format('yyyyMMdd')
+    vVersion = adaptiveReleaseVersion
+    logger.lifecycle("Building fork release: version=${vVersion}")
 } else {
     // Use version.properties as before
     vVersion = versionProps.getProperty('version.version')
@@ -140,7 +155,7 @@ if (isTagBuild) {
 def enableIncremental = project.hasProperty('rundeck.proj.incremental.enabled') ? findProperty('rundeck.proj.incremental.enabled').toBoolean() : true
 
 
-if (isTagBuild || ext.environment == 'release') {
+if (isTagBuild || isAdaptiveRelease || ext.environment == 'release') {
     project.ext.resolvedVersion = vVersion
 } else {
     project.ext.resolvedVersion = "${vNum}-SNAPSHOT".toString()
@@ -170,7 +185,7 @@ allprojects {
     ext.isSnapshotBuild = false
     ext.isDevBuild = false
     ext.enableIncremental = enableIncremental
-    if(isTagBuild || project.environment == 'release'){
+    if(isTagBuild || isAdaptiveRelease || project.environment == 'release'){
         ext.isReleaseBuild=true
     } else {
         ext.isDevBuild=true

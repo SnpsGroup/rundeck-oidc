@@ -1,0 +1,12 @@
+# Gitleaks configuration for the SnpsGroup/rundeck-oidc fork. Extends the default rule set;
+# the allow-list only covers synthetic identifiers flagged by the generic-api-key rule.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Synthetic OIDC test fixture ids and planning prose (no credential material)"
+regexTarget = "match"
+regexes = [
+  '''correlation-\d+''',
+  '''API token regressivo''',
+]
